@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.1。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.4）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.4。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -8,7 +8,9 @@
 |---|---|
 | `plugin.yaml` | manifest v2 清单 |
 | `__init__.py` | 优先用 **`hermes_sdk`**：`plugin = Plugin()`，`@plugin.on(turn.before_start)` / `@plugin.on(turn.before_verify)`、`@plugin.system_prompt_section(...)`、`@plugin.command(...)`、`@plugin.cli_command(...)`、`@plugin.skill(...)`、`@plugin.setup`（`ctx.on_cleanup` 收尾）；旧 `register(ctx)` 写法作退路。持有进程内状态 |
-| `activation.py` | 生效判定（会话→项目→主目录）+ 缓存与主动失效 |
+| `api_sdk.py` / `api_legacy.py` | 两个**薄适配层**（SDK 优先、legacy 退路），把 host 接口映射到同一套内部核心；业务逻辑只写一份 |
+| `project_binding.py` | 例外 E-1 的唯一落点：会话→`project_id`（`open_persistence_reader`）与 `project_id`→`primary_path`（只读 sqlite），列/版本探测，失败即 `None` |
+| `activation.py` | 生效判定 + 缓存与主动失效（调用 `project_binding`） |
 | `workflow.py` | 系统提示段 + `pre_llm_call` 每轮提醒与任务状态提示 |
 | `verifier.py` | 同步验证：命令解析/校验、argv 执行、超时杀进程组、快照指纹、状态机、回灌消息 |
 | `advisor.py` | 配置体检（只读） |
@@ -16,6 +18,21 @@
 | `skill/SKILL.md` | 规则集（单一来源） |
 
 v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`。
+
+### SDK ↔ legacy 适配映射（一份核心，两种壳）
+
+| 功能 | SDK（首选） | legacy（退路） | 统一内部行为 |
+|---|---|---|---|
+| 收尾验证 | `@plugin.on(turn.before_verify)`，返回 `ContinueTurn` 或 `None` | `pre_verify` 返回 `{"action":"continue","message":...}` 或 `None` | `core.verify(session_id, coding, attempt, changed_paths)` |
+| 每轮注入 | `@plugin.on(turn.before_start)` 返回 `AddContext` | `pre_llm_call` 返回 `{"context":...}` | `core.reminder_text(...)` |
+| 系统提示段 | `@plugin.system_prompt_section(id, renderer)` | `ctx.register_system_prompt_section(id, renderer)` | `core.prompt_section(session_info)` |
+| 斜杠命令 | `@plugin.command("code-agent")` | `ctx.register_command(...)` | `core.status_text(...)` |
+| CLI 子命令 | `@plugin.cli_command("code-agent status")` | `ctx.register_cli_command(...)` | `core.cli_status(...)` |
+| 捆绑技能 | `@plugin.skill(name, path)` | `ctx.register_skill(name, path)` | 同一 `skill/SKILL.md` |
+| 设置读取 | `services.settings.get(key, default)` | `ctx.get_config(key, default)` | `core.setting(key)` |
+| 卸载清理 | `@plugin.setup` 的 `ctx.on_cleanup(...)` | `ctx.on_unload(...)` | `core.shutdown()` |
+
+（具体签名/返回结构以 M0 对照 v1.1.1 SDK 源码与实测为准；`ContinueTurn` 的构造参数在 M0 确认。）
 
 ## 2. activation.py
 
@@ -44,7 +61,7 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 on_pre_verify(session_id, coding, attempt, changed_paths, ...):
   if not active or not autotest.enabled or not coding: return None
   if attempt > max_repair_rounds: return None     # attempt 从 0 起：0=初始验证，1..N=修复后复验
-  cmd = resolve_command(project_id, slug, primary_path)   # id → slug → 路径，首个命中；未配置 → None
+  cmd = resolve_command(project_id, slug, primary_path)   # 见下「命令匹配规则」；未配置 → None
   if not cmd: return None
   if backend != local: return None    # 见下：host_settings 或 config get
   snap1 = fingerprint(project_id, changed_paths)
@@ -63,8 +80,11 @@ on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 - **预算**：`timeout_seconds` 默认 20，硬上限 `hook_budget − 5`（`plugins.hook_callback_timeout` 默认 30 → 上限 25）；M0 实测钩子阻塞安全性。
 - **终端后端**：SDK `services.host_settings.get("terminal.backend")` 公开只读（白名单允许项）；legacy 退路 `hermes config get terminal.backend`。
 - **环境**：白名单 `PATH`、`HOME`、`LANG`、`LC_ALL`、`TMPDIR`、`VIRTUAL_ENV`、`PYTHONPATH`；剔除 `*_API_KEY`、`*_TOKEN`、`*_SECRET`。
-- **进程**：`start_new_session=True`（POSIX）/ `creationflags=CREATE_NEW_PROCESS_GROUP`（Windows）；超时 `killpg(SIGKILL)`；`ctx.on_unload` 记录并终止仍在跑的子进程（同步调用期间被卸载的边界情况）。
-- **指纹**：`changed_paths`（`pre_verify` 传入）+ 项目根清单文件（`pyproject.toml`、`package.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`go.mod`、`Cargo.toml`）。
+- **进程（平台分支写死）**：**POSIX（v0.1 支持）**：`start_new_session=True`；超时 `os.killpg(pgid, SIGKILL)` 杀整组；`on_cleanup`/`on_unload` 回收仍在跑的子进程。**Windows（v0.1 不支持自动验证）**：直接 `not_run`（`platform_unsupported`），不启动子进程、不以「只杀父进程」冒充完整清理；Job Object（`CreateJobObject` + `AssignProcessToJobObject` + `TerminateJobObject`）进程树回收列入 M4。
+- **输出采集**：不用无界 `communicate()`。读线程/选择器把 stdout+stderr 合流，分别保留头 10 行 & 尾 30 行缓冲（裸文本总上限 256 KB），超出部分丢弃并标 `… truncated …`；达到上限后继续排空管道直到进程退出（防管道写满死锁）；采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。
+- **并发**：进程内全局信号量上限 2 个验证子进程、同一项目 1 个；拿不到许可 → 本次 `not_run`（`busy`）。
+- **命令匹配规则**（PLAN 与本文一致）：`autotest.commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序取首个命中；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定；值必须是非空 `list[str]`。
+- **指纹**：`changed_paths`（`pre_verify` 传入）+ 项目根清单文件（`pyproject.toml`、`package.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`go.mod`、`Cargo.toml`）。**能力边界**：`pass` 只表示「退出码 0 + 被监控集合前后一致」，不表示整个工作区无外部修改；不是安全沙箱，有 TOCTOU 理论窗口（检查后读取前被替换），只做尽力而为的完整性校验。
   - **路径安全**：每项 `resolve()` 后必须 `relative_to(project_root.resolve())`（Windows `os.path.normcase` 归一化比较），拒绝 `../` 穿越与指向项目外的符号链接；文件不存在/读失败 → 整次 `not_run`。
   - **完整性**：改动文件做内容 `sha256`（不只看 `mtime_ns,size`：改回相同大小或还原时间戳也能发现）；项目清单文件同样哈希；总读取预算默认 8 MB，超预算 → `not_run`。
   - 返回 `None` 表示读不到/不安全，按 `not_run` 处理（绝不当作 `pass`）。
@@ -108,7 +128,7 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.0.5 `agent/promp
 
 ## 7. 配置（v0.1）
 
-`workflow.enabled`、`workflow.level`、`autotest.enabled`、`autotest.commands`（dict：键 `project_id`/`slug`/主目录路径 → argv 列表）、`autotest.timeout_seconds`（20，暂定，M0 实测后定）、`autotest.max_repair_rounds`（2）、`advisor.enabled`。`config_schema` 用扁平映射与上述类型（dict 用 JSON 编辑器）。
+`workflow.enabled`、`workflow.level`（`off`/`remind`/`strong`，`strong` 仅提示级）、`autotest.enabled`、`autotest.commands`（dict：键 `project_id`/`slug`/主目录路径 → argv 列表）、`autotest.timeout_seconds`（20，暂定，M0 实测后定）、`autotest.max_repair_rounds`（2）、`advisor.enabled`。`config_schema` 用扁平映射与上述类型（dict 用 JSON 编辑器）。
 
 ## 9. M0 契约核实清单
 
@@ -136,3 +156,7 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.0.5 `agent/promp
 | 20 | `hermes_sdk`（beta）覆盖所需全部面（`pre_verify`→`ContinueTurn`、`pre_llm_call`→`AddContext`、`system_prompt_section`、`command`、`cli_command`、`skill`、`services.settings`、`host_settings`、`on_cleanup`），且 SDK 钩子仍受同样超时约束 | 读 SDK 源码 + 实跑 | 退回 legacy `register(ctx)` |
 | 21 | `ctx.in_delegated_child()` / `fork_origin` 在子代理中的取值；子代理会话的 `project_id` | 实跑 | 子代理一律不激活 |
 | 22 | `hermes plugins remove` 在 gateway 运行时的拒绝行为与 `--force` | 实跑 | 卸载验收写「先停后卸」 |
+| 23 | SDK `ContinueTurn` / `AddContext` 的构造签名与 SDK 钩子超时语义（与 legacy 一致） | 读 `hermes_sdk` 源码 + 实跑 | 退回 legacy，或只用 legacy 写 v0.1 |
+| 24 | `changed_paths` 覆盖范围：删除文件、未跟踪文件、目录级变更 | 实跑记录 | 文档写清覆盖范围，不承诺全工作区 |
+| 25 | 输出有界采集防死锁：测试打 100 MB 日志不卡死、超时仍能杀组、内存不涨 | 实跑 | 调整缓冲/排空策略 |
+| 26 | 并发：两个会话同时触发 `pre_verify` 时信号量与结果隔离 | 实跑 | 全局并发降到 1 |

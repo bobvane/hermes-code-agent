@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.3）
+# hermes-code-agent 开发计划（v1.4）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -27,8 +27,10 @@
 | 层 | 内容 | 规则 |
 |---|---|---|
 | (a) 公开插件接口 | **v1.1.1 新增官方 Python 插件 SDK `hermes_sdk`（beta，v1.1.0+；含 `pre_verify`/`pre_llm_call`/`system_prompt_section`/`command`/`cli_command`/`skill`/`settings`/`host_settings`/`tools.call`）——v0.1 优先用 SDK**，旧 `register(ctx)` API 作退路。hook：`pre_llm_call` / `pre_verify`（`post_tool_call`、`pre_tool_call`、`transform_tool_result` 等留待需要时）；`ctx.get_config`；`ctx.post_message`；`ctx.session_cwd()`；`ctx.register_skill`；`ctx.register_cli_command`；`ctx.register_command`（会话内斜杠命令）；`ctx.register_system_prompt_section`；`ctx.on_unload`；`ctx.dispatch_tool` | 只用这些 |
-| (b) 只读数据契约 | `persistence_assembly.open_persistence_reader`（白名单内）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（唯一非 API 耦合）；`hermes config get <key>` 或只读解析 `config.yaml` | 只读、失败即降级 |
+| (b) **例外 E-1：只读项目绑定数据** | `persistence_assembly.open_persistence_reader`（在 `plugin_api.json` 白名单内，但属持久化内部接口、非稳定公开 API）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（非公开 API 的数据层耦合）；`hermes config get <key>` 或只读解析 `config.yaml` | **需用户批准的显式例外**：Hermes 公开插件 API（含 v1.1.1 的 SDK）**没有**「会话→项目」接口；不用它无法实现生效铁律。约束：① 全部集中在唯一适配模块 `project_binding.py`；② 只读、失败即未激活；③ 列/版本探测 + 版本兼容契约测试；④ 版本变化只导致「不激活」、不影响 Hermes；⑤ 将来有公开项目 API 就切回 |
 | (c) 禁止 | 任何其他 Hermes 内部模块 import；写 Hermes 全局配置/源码；用 `ctx.state` / `plugin_data_dir()` 存状态 | 永不 |
+
+关于例外 E-1 的态度（免得误解成兼容性承诺）：它**不是**公开 API，而是「只读、可失效、不影响宿主」的显式例外；兼容性承诺只覆盖公开 API，E-1 的失败模式是「不激活」而非报错。
 
 工程纪律：**除白名单外零 import**（CI 用 `plugin_api.json` 静态校验）；**不写 Hermes 全局配置**；**fail-closed**（任何判定/读取失败 → 未激活或 `not_run`，不抛错、不影响回合）；**钩子里不做慢 I/O**（`pre_tool_call` 超时 fail-closed，v0.1 不注册）；**资源可回收**（`ctx.on_unload()` 终止子进程、清缓存）。
 
@@ -73,8 +75,11 @@
 - **删除 v0.1 的**：基线机制（会吞掉首次编辑引入的失败；改为报告全部失败，并提示模型判断是否与本次改动有关）、`fast_command`（占位符注入风险 + `pytest <源文件>` 收集不到测试会以退出码 5 误判失败）、后台防抖/单飞/代际、`post_tool_call` 记账（`pre_verify` 的 `changed_paths` 已足够）、人工测试记账（只跑一个用例/`| tail`/`|| true` 都会造成假通过；只信插件自己子进程的退出码）。
 - 状态拆分：**执行状态**（queued/running/completed）与**验证结果**（pass/fail/timeout/stale/not_run）分开；`running` 不许当通过；`not_run` 明确标记未验证，不假装测过。
 - **轮数语义（写清楚）**：`max_repair_rounds = N` 表示「最多 N 次修复机会」→ 自动验证最多发生 N+1 次：初始验证（`attempt=0`）→ 失败回灌（`attempt` 变 1）→ 修复后第 1 次复验（`attempt=1`）→ … → 修复后第 N 次复验（`attempt=N`）；`attempt > N` 时不再验证。宿主 `agent.max_verify_nudges`（默认 3）是另一个天花板。
-- **指纹为准**：测试前记快照、测试后重算；前后不一致 → `stale`，不作为证据。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`），越界/穿越（`../`）/读不到 → 整次验证 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
+- **指纹为准（并写清边界）**：`pass` 的承诺只有两条——「测试命令退出码 0」+「被监控文件集合（`changed_paths` + 测试配置清单）前后指纹一致」；**不承诺整个工作区无其它外部修改**（监控集合外的变化不在此列）。TOCTOU：指纹是尽力而为的完整性校验，**不是安全沙箱**（不防恶意并发替换）。M0 核实 `changed_paths` 真实覆盖（是否含删除、未跟踪、目录级变更）。测试前记快照、测试后重算；不一致 → `stale`。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`），越界/穿越（`../`）/读不到 → 整次验证 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
 - **同步验证在钩子里的耗时**：`timeout_seconds` 默认 20 是待 M0 实测后的暂定值（受 `plugins.hook_callback_timeout` 默认 30 s 与多插件先到先得影响）；M0 必做压力测试：正常完成 / 超时 / 测试再起多个子进程时超时能否全部回收 / 两会话同时验证互不阻塞不串结果 / 卸载无残留；Windows 进程组终止单独验证。实测后写死默认值。
+- **资源边界（硬约束）**：执行时间 = `timeout_seconds` 且 ≤ 钩子预算余量；stdout/stderr **有界采集**（裸文本上限 256 KB：头尾缓冲、中间丢弃并标截断；到上限后继续排空管道防子进程阻塞；采集失败不影响超时回收；**绝不把完整输出存进内存**）；指纹读取 ≤ 8 MB；**并发**：进程内全局最多 2 个验证子进程、同一项目同一时刻 1 个（超限本次 `not_run`，原因 `busy`）；子进程可追踪、超时必回收；内存摘要 ≤ 4 KB。
+- **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
+- **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏；`stale`/`not_run` 可正常结束回合，但诊断与收尾说明必须标「未验证」。
 - **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**，最小环境变量白名单（剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET`），但**这不是沙箱**——挡不住读 `HOME` 凭据、写项目外文件、访问网络；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
 - 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
@@ -87,12 +92,12 @@
 - **多代理协作（规则层，不做调度器）**：角色（Explorer 只读 / Implementer / Reviewer / Tester）、文件所有权（同一文件串行；不同文件可并行；Git 操作由主代理统一执行）、只读探索可并行；**子代理可负责独立任务，但最终项目状态、测试验证与 Git 操作必须由主代理统一确认**（子代理无 `project_id` 时不激活；主代理须自己复验子代理的改动）；写进规则集与验收。
 - **捆绑技能**：规则集为单一来源；v0.1 仍不注册 `pre_tool_call`。
 
-## 8. 配置（v0.1 精简为 6 项）
+## 8. 配置（v0.1 精简为 7 项）
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `workflow.enabled` | `true` | 是否注入纪律 |
-| `workflow.level` | `remind` | `remind`/`strict`/`off` |
+| `workflow.level` | `remind` | `off`/`remind`/`strong`。`strong` = **仅提示级**更严格（要求先给计划再改代码），不具强制执行或权限封锁能力（v0.1 不注册 `pre_tool_call`） |
 | `autotest.enabled` | `true` | 收尾是否跑同步验证 |
 | `autotest.commands` | `{}` | **按项目**：键 `project_id` 或 `slug` 或主目录绝对路径 → argv 列表（如 `["pytest","-q"]`）；按 id → slug → 路径顺序首个命中；未列出不执行 |
 | `autotest.timeout_seconds` | `20` | 同步验证超时（受钩子超时约束） |
@@ -133,13 +138,19 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 
 ## 11. 效果评估（先于 M2 做，带数字门槛）
 
-- 4 组对照 + 10～20 个小型编码任务（含故意引入的回归），**每任务重复多次**以区分噪声。
-- 指标：任务成功率、回归引入率、验证可信率（标 pass 的是否真有效）、**人工干预次数**、Token 消耗、误报回灌率。
-- 硬规则：不得以显著 Token/轮数增长换表面自动化；任一核心指标不达标 → 只发布体检 + 规则集。
+- 实验设计：4 组对照（原版 / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型）+ 10～20 个小型编码任务（含故意引入的回归）；**固定模型、Harness 版本、环境与 Token 预算**；同一任务**配对比较**、每组重复 ≥3 次、**随机化执行顺序**。
+- 指标：任务成功率、回归引入率、验证可信率、**人工干预次数**、Token 消耗、误报回灌率、收尾中位延迟。
+- **Go / No-Go 数字门槛**（对照「原版」；不满足即不发布 auto-test，只发体检 + 规则集）：
+  - 任务成功率：绝对提升 ≥ 10 个百分点，或已达 ≥ 90%；回归引入率不得高于原版。
+  - 验证可信率：标 `pass` 的结果 **100%** 可复现为真通过（出现一条假通过即不达标）。
+  - 人工干预次数：不得增加。
+  - Token：每任务平均增幅 ≤ 20%，且不得有 > 50% 的任务明显变慢。
+  - 延迟：收尾中位延迟 ≤ +5 s；硬上限受钩子预算约束。
+  - 误报回灌率（测试通过却标失败/超时）：≤ 5%。
 
 ## 12. 风险与规避
 
-接口漂移（白名单 + 零其他 import + CI 校验 + 降级 no-op；上一版同名插件就死于内部 API 漂移）；钩子超时（`pre_verify` 有界 30 s fail-open，同步验证硬超时 20 s 并受 `pre_tool_call` 教训——钩子里不做异常 I/O）；自动执行项目命令的安全边界（§6 安全模型，README 明示非沙箱）；指纹读取与钩子预算（只 stat 小文件）；激活缓存陈旧（主动失效）；卸载残留（不写 `plugin_data`、`on_unload` 回收）；多 `pre_verify` 插件先到先得（短消息、可被覆盖）；噪声（Hermes 曾因噪声默认关掉 `verify_on_stop`）。
+接口漂移（白名单 + 零其他 import + CI 校验 + 降级 no-op；上一版同名插件就死于内部 API 漂移）；钩子超时（`pre_verify` 有界 30 s fail-open，同步验证硬超时 20 s 并受 `pre_tool_call` 教训——钩子里不做异常 I/O）；自动执行项目命令的安全边界（§6 安全模型，README 明示非沙箱）；指纹读取与钩子预算（只 stat 小文件）；激活缓存陈旧（主动失效）；卸载残留（不写 `plugin_data`、`on_unload` 回收）；多 `pre_verify` 插件先到先得（短消息、可被覆盖）；噪声（Hermes 曾因噪声默认关掉 `verify_on_stop`）。数据层只读耦合属例外 E-1（集中在 `project_binding.py`，变化 → 不激活）；输出与资源：有界采集（256 KB 裸文本、排空防死锁）、摘要 ≤ 4 KB、全局并发 ≤ 2、指纹 ≤ 8 MB；Windows 在 v0.1 不支持自动验证（Job Object 放 M4）；激活缓存 TTL + 主动失效。
 
 ## 13. 工程与 CI
 
@@ -157,3 +168,5 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - 新增 `ctx.in_delegated_child()`、`ctx.fork_origin()`、`ctx.register_subagent_observer()` 等，对子代理身份判定与观测有用（「不凭 cwd 推断项目身份」的原则不变）。
 - 新增 `hermes pause`（estop）、hook 上下文 100k 字符上限 + spillover、manifest 新字段 `legacy_config_key` / `requires_auth`（本项目暂不需要）。
 - 校验命令：SDK 插件用 `hermes plugins manifest <dir> --check` 与 `hermes plugins validate <dir> --require-sdk`。
+- **例外 E-1 公开面现状**：v1.1.1 的 `plugin_api.json` 有 `persistence_assembly`（可读会话行），但**没有**「会话→项目」公开接口，SDK 也没有；`projects.db` 无公开读取途径 → E-1 已在 §2 写为需批准的显式只读例外。
+- **Windows**：v0.1 同步自动验证不支持 Windows（Job Object 放 M4）。
