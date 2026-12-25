@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.5）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.5。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.6）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.6。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -42,8 +42,9 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
   2. `sqlite3.connect(f"file:{path}?mode=ro", uri=True)` 查 `SELECT primary_path FROM projects WHERE id=? AND archived=0`；
   3. `Path(p).resolve()` 后必须是目录。
 - 缓存：`session_id → (expires_at, result)`，TTL 10 s + LRU 256；`pre_llm_call` 每次复核并失效（`project_id` 变了、项目归档、目录消失 → 立即失效）。
-- `resolve_command(project_id, slug, primary_path)`：`autotest.commands` 是 dict，键允许 `project_id`、项目 `slug`、主目录绝对路径；按 **id → slug → 路径** 顺序首个命中返回其 argv 列表；值必须是 `list[str]` 且非空，否则视为未配置；诊断里输出命中的键。
+- `resolve_command(project_id, slug, primary_path)`：`autotest.commands` 是 dict，键允许 `project_id`、项目 `slug`、主目录绝对路径；按 **id → slug → 路径** 顺序检查。返回三态：`FOUND(argv, key)`（首个命中的键且值有效）、`ABSENT`（三个键都不存在 → `skipped(no_command)`）、`INVALID(key, reason)`（**高优先级键存在但值无效**：空列表/非 `list[str]`/含非字符串项 → 不得回退低优先级键，直接 `not_run(config_invalid)`）。诊断输出命中键、可执行文件名与脱敏后的参数摘要（不完整回显可能含敏感信息的 argv）。
 - 任何异常 → `active=False` 并记 debug；不抛出。
+- **E-1 审批门控**：第 1/2 步读取项目绑定数据属于例外 E-1（**待批准**）；未获批准前仅允许在 M0 临时环境做只读可行性验证，不得进入正式实现；`open_persistence_reader`/`sqlite3` 只读失败一律 `active=False`（不激活），不影响宿主。
 - 子代理：若子会话 `project_id` 为空 → `active=False`（M0 确认是否存在可核实的继承字段）。
 
 ## 3. workflow.py
@@ -58,49 +59,89 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 ## 4. verifier.py（同步验证）
 
 ```
-on_pre_verify(session_id, coding, attempt, changed_paths, ...):
-  if not active or not autotest.enabled or not coding: return None
-  if attempt > max_repair_rounds: return None     # attempt 从 0 起：0=初始验证，1..N=修复后复验
-  cmd = resolve_command(project_id, slug, primary_path)   # 见下「命令匹配规则」；未配置 → None
-  if not cmd: return None
-  if backend != local: return None                 # host_settings 或 config get
-  if platform != POSIX: return None                # Windows v0.1: not_run(platform_unsupported)
-  if not acquire_slot(project_id): return None     # 并发上限 → not_run(busy)
-  deadline = now() + min(timeout_seconds, hook_budget - 5)
-  snap1 = fingerprint(project_id, changed_paths, budget=2s)
-  if snap1 is UNAVAILABLE: return not_run("fingerprint_unavailable")   # 权限/超预算/越界
+def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
+  # 外层异常边界：任何未预期异常都不得抛给 Hermes 或中断对话
   try:
-    res = run_argv(cmd, cwd=primary_path, deadline=deadline, env=minimal_env())
-  finally:
-    reap_group()                                   # 杀组 + 扫同组残留 + join 读线程(≤2s)
-  snap2 = fingerprint(project_id, changed_paths, budget=2s)
-  # 结果判定优先级：spawn_error > timeout > stale > fail(non_zero) > pass
-  if res.spawn_error: return continue_msg(f"测试无法启动：{res.error}；请检查环境后用 terminal 运行。")
-  if res.timed_out:
+    if not active or not autotest.enabled or not coding:
+      record_skipped("not_active_or_disabled"); return None
+    if attempt > max_repair_rounds:
+      record_skipped("attempt_exhausted"); return None
+    match = resolve_command(project_id, slug, primary_path)
+    if match is ABSENT:
+      record_skipped("no_command"); return None
+    if match is INVALID:
+      return not_run_and_notify("config_invalid", detail=match.reason)
+    if backend != local:
+      return not_run_and_notify("backend_unsupported")
+    if platform != POSIX:
+      return not_run_and_notify("platform_unsupported")
+    if not acquire_slot(project_id):
+      return not_run_and_notify("busy")
+    deadline = now() + min(timeout_seconds, hook_budget - 5)
+    try:
+      snap1 = fingerprint(project_id, changed_paths, budget=2s)
+    except Exception:
+      log_exception(); return not_run_and_notify("fingerprint_unavailable")
+    if snap1 is UNAVAILABLE:
+      return not_run_and_notify("fingerprint_unavailable")
+    # run_argv 内部处理 Popen/输出线程/reap_group 异常，不向钩子外抛异常
+    res = run_argv(match.argv, cwd=primary_path, deadline=deadline,
+                   env=minimal_env(run_tmp_home, run_tmp_dir))
+    try:
+      snap2 = fingerprint(project_id, changed_paths, budget=2s)
+    except Exception:
+      log_exception(); snap2 = UNAVAILABLE
+    if snap2 is UNAVAILABLE:
+      return not_run_and_notify("fingerprint_unavailable")
+    # 判定优先级：spawn_error > timeout > stale > non_zero > cleanup_incomplete > pass
+    if res.spawn_error:
+      record(fail, subtype="spawn_error")
+      return continue_msg(f"测试无法启动：{res.error}；请检查环境后用 terminal 运行。")
+    if res.timed_out:
+      record(timeout, cleanup_incomplete=res.cleanup_incomplete)
       note = "（且期间被监控文件有变化）" if snap2 != snap1 else ""
       return continue_msg(f"自动测试超时（>{N}s）{note}，请用 terminal 跑完整测试并修复后结束。")
-  if snap2 != snap1: notify_unverified("stale"); return None
-  if res.returncode == 0: record(pass); return None
-  return continue_msg(f"自动测试未通过（{cmd}）：{res.summary} 修复后重跑测试再结束。")
+    if snap2 != snap1:
+      record(stale); notify_unverified("stale"); return None
+    if res.returncode != 0:
+      record(fail, subtype="non_zero")
+      return continue_msg(f"自动测试未通过（{match.display}）：{res.summary} 修复后重跑测试再结束。")
+    if res.cleanup_incomplete:
+      return not_run_and_notify("cleanup_incomplete")
+    record(pass); return None
+  except Exception:
+    # 兜底：记录 internal_error、尽力清理、尝试当轮提示；绝不向 Hermes 抛异常
+    log_exception(); safe_cleanup()
+    return not_run_and_notify("internal_error")
 ```
 
 **当轮可见提示**：`stale`/`not_run` 时调用 `ctx.post_message`（SDK：`ctx.session.post`）发一条短提示「自动验证未完成（原因：…），本次未验证」；`/code-agent status` 显示最近结果与原因；状态只在当前插件进程内保留（重启不保证可查）。`post_message` 在钩子线程不可用时按 PLAN §6 退路处理。
+
+**异常边界（完整闭环）**：
+
+- `Popen`/`exec` 失败（可执行文件不存在、权限、cwd 无效等）是预期的 `fail(spawn_error)`，不是内部异常；`run_argv` 捕获后正常返回结果，钩子按 `continue` 回灌。
+- 输出采集线程异常只记日志，继续排空管道与执行超时/回收；若因此无法得到可信退出码或摘要，最终状态降级为 `not_run(internal_error)`，不得判 `pass`。
+- `reap_group()` 自身失败或超过 2 s：不得抛异常；记 `cleanup_incomplete=true` 与诊断；若同时超时保留 `timeout`（带 `cleanup_incomplete`），若正常退出则不得 `pass` → `not_run(cleanup_incomplete)`；已知仍有残留进程时绝不判 `pass`。
+- `fingerprint()` 两次调用各自的异常/超时/不可用都归 `not_run(fingerprint_unavailable)`；`post_message`/`ctx.session.post` 异常只记日志，走 PLAN §6 退路（当轮 `continue` 让模型注明未验证；再不行只在诊断可见，绝不抛出）。
+- 整个钩子最外层 `except Exception` 捕获所有漏网异常：记录 `internal_error`、`safe_cleanup()`（尽力回收进程/线程/临时 HOME）、尝试当轮可见提示，返回 `None`（或退路 `continue`），**绝不向 Hermes 冒泡**。异常分类与注入测试列为 M0 #33。
+- `not_run_and_notify(reason)`：先写入进程内最近验证状态 `not_run(reason)`，再尝试当轮 `post_message`；提示失败时若 `attempt <= max_repair_rounds` 且本会话未提示过，返回一条 `continue` 让模型注明未验证（不增加修复轮数）；再不行只写诊断。
 
 要点：
 
 - **命令**：`autotest.commands` 键为 `project_id` / `slug` / 主目录路径 → argv 列表（如 `["pytest","-q"]`），匹配规则见下；`subprocess.Popen(cmd, shell=False, ...)`，不经 shell；拒绝空列表/non-str 项。
 - **预算**：**整个回调**有 deadline = `min(timeout_seconds, hook_budget − 5)`（默认钩子 30 s → ≤25 s）；其中指纹每次 ≤2 s、回收/读线程 join ≤2 s，测试命令用剩余时间；`changed_paths` ≤200 条、单路径 ≤4096 字符。M0 实测钩子阻塞安全性。
 - **终端后端**：SDK `services.host_settings.get("terminal.backend")` 公开只读（白名单允许项）；legacy 退路 `hermes config get terminal.backend`。
-- **环境**：白名单 `PATH`、`HOME`、`LANG`、`LC_ALL`、`TMPDIR`、`VIRTUAL_ENV`、`PYTHONPATH`；剔除 `*_API_KEY`、`*_TOKEN`、`*_SECRET`。
-- **进程（平台分支写死）**：**POSIX（v0.1 支持）**：`start_new_session=True`；超时 `os.killpg(pgid, SIGKILL)` 杀整组；**正常退出后也扫一次组内残留**（`killpg(pgid, 0)` 有存活则杀掉并在状态里标注）；`on_cleanup`/`on_unload` 回收仍在跑的子进程。**边界**：自行 `setsid()` 逃出新会话的后代无法追踪（不做 cgroup 级保证，文档写明）。**Windows（v0.1 不支持自动验证）**：直接 `not_run`（`platform_unsupported`），不启动子进程、不以「只杀父进程」冒充完整清理；Job Object（`CreateJobObject` + `AssignProcessToJobObject` + `TerminateJobObject`）进程树回收列入 M4。
-- **输出采集**：不用无界 `communicate()`。读线程/选择器把 stdout+stderr 合流，分别保留头 10 行 & 尾 30 行缓冲（裸文本总上限 256 KB），超出部分丢弃并标 `… truncated …`；达到上限后继续排空管道直到进程退出（防管道写满死锁）；采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。
+- **环境**：最小白名单 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`；每次验证创建**临时 `HOME` 与 `TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_PRELOAD`/`LD_LIBRARY_PATH` 等，避免引入额外模块或泄露宿主凭据）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剔除 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。子进程不是沙箱：可读项目文件、写项目外文件、访问网络、执行项目代码。
+- **进程（平台分支写死）**：**POSIX（v0.1 支持）**：`start_new_session=True`；超时 `os.killpg(pgid, SIGKILL)` 杀整组；**清理前不提前 reap 主进程**：用 `waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)`（或 pidfd/等价机制；M0 核实可用性）观察退出但不回收，使 leader 保持 zombie、其 PID/PGID 在清理窗口内不被系统复用；在此窗口内扫描同组残留并 `killpg`，再 `waitpid` 回收 leader。清理动作总预算 ≤2 s；失败/超时记 `cleanup_incomplete`（不抛异常，已知残留不得判 `pass`）；平台不支持 WNOWAIT 时退回 best-effort 并在诊断标注，不能声称完全无竞态。`on_cleanup`/`on_unload` 回收仍在跑的子进程。**边界**：自行 `setsid()` 逃出新会话的后代无法追踪（不做 cgroup 级保证，文档写明）。**Windows（v0.1 不支持自动验证）**：直接 `not_run`（`platform_unsupported`），不启动子进程、不以「只杀父进程」冒充完整清理；Job Object（`CreateJobObject` + `AssignProcessToJobObject` + `TerminateJobObject`）进程树回收列入 M4。
+- **输出采集**：不用无界 `communicate()`。`Popen(..., stdout=PIPE, stderr=STDOUT)` 把 stdout/stderr 合流成**单一有序管道**（不是两条流分别缓冲）；只保留**一份**头 10 行 + 尾 30 行（基于合流后的顺序），裸文本总上限 **256 KB（stdout+stderr 合计）**，超出部分丢弃并标 `… truncated …`；达到上限后继续排空管道直到进程退出（防管道写满死锁）；采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。**脱敏**：在最终保留的 head/tail 摘要上统一执行 `redact_sensitive_text`（不在每个读取块上各自脱敏），读取时保留跨块 carry-over（如 256 字节）用于跨读取块匹配；跨截断边界被切开的值无法保证完整匹配，属尽力而为，不夸大。
 - **并发**：进程内全局信号量上限 2 个验证子进程、同一项目 1 个；拿不到许可 → 本次 `not_run`（`busy`）。
-- **命令匹配规则**（PLAN 与本文一致）：`autotest.commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序取首个命中；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定；值必须是非空 `list[str]`。
+- **命令匹配规则**（PLAN 与本文一致）：`autotest.commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序检查；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；值必须是非空 `list[str]` 且每项为字符串。**高优先级键存在但值无效时禁止回退低优先级键** → `not_run(config_invalid)`（不执行任何命令，诊断与当轮提示）；只有键不存在才继续下一优先级。多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定。诊断只显示命中键、可执行文件名/解析路径与参数数量或脱敏摘要，不完整回显可能含敏感信息的 argv。
 - **指纹**：`changed_paths`（`pre_verify` 传入）+ 项目根清单文件（`pyproject.toml`、`package.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`go.mod`、`Cargo.toml`）。**能力边界**：`pass` 只表示「退出码 0 + 被监控集合前后一致」，不表示整个工作区无外部修改；不是安全沙箱，有 TOCTOU 理论窗口（检查后读取前被替换），只做尽力而为的完整性校验。
-  - **路径安全**：每项 `resolve()` 后必须 `relative_to(project_root.resolve())`（Windows `os.path.normcase` 归一化比较），拒绝 `../` 穿越与指向项目外的符号链接。**正常删除**：`changed_paths` 里不存在的文件记 `absent`（不是错误、不降级）；权限等读取错误才 `not_run`。
+  - **存在性 + 内容**：快照是 `path -> {present: bool, sha256?: str}`；监控集合中每个候选路径都写入快照，不存在记 `absent`（固定测试配置清单即使缺失也记录 `absent`）。测试期间新增/删除文件或配置（`absent ↔ present`）属于快照变化 → `stale`；`changed_paths` 中测试前后均不存在的已删除文件正常记 `absent`、不降级。
+  - **路径安全**：每项 `resolve()` 后必须 `relative_to(project_root.resolve())`（Windows `os.path.normcase` 归一化比较），拒绝 `../` 穿越与指向项目外的符号链接。权限等读取错误才 `not_run`。
   - **完整性**：改动文件做内容 `sha256`（不只看 `mtime_ns,size`：改回相同大小或还原时间戳也能发现）；项目清单文件同样哈希；总读取预算默认 8 MB，超预算 → `not_run`。
-  - 返回 `None` 表示读不到/不安全，按 `not_run` 处理（绝不当作 `pass`）。
-- **状态**：执行状态 `queued/running/completed`（同步执行下只在内部瞬时存在）；验证结果 `pass/fail/timeout/stale/not_run`（`fail` 子类型 `non_zero`/`spawn_error`）；判定优先级 `spawn_error > timeout > stale > non_zero > pass`；`not_run` 含原因 `no_command`/`busy`/`fingerprint_unavailable`/`platform_unsupported`/`backend_unsupported`/`internal_error`。`stale`/`not_run` 当轮 `post_message` 提示 + 诊断可见；不当作通过；只在进程内保留。
+  - 返回 `None`/`UNAVAILABLE` 表示读不到/不安全，按 `not_run(fingerprint_unavailable)` 处理（绝不当作 `pass`）。
+- **状态**：执行状态 `queued/running/completed`（同步执行下只在内部瞬时存在）；验证结果 `pass/fail/timeout/stale/not_run`（`fail` 子类型 `non_zero`/`spawn_error`）；**`skipped/not_applicable`** 不是验证结果，仅记录未触发原因（`not_active_or_disabled`/`attempt_exhausted`/`no_command`）。判定优先级 `spawn_error > timeout > stale > non_zero > cleanup_incomplete > pass`；`not_run` 原因：`busy`/`fingerprint_unavailable`/`platform_unsupported`/`backend_unsupported`/`config_invalid`/`internal_error`/`cleanup_incomplete`。`stale`/`not_run` 当轮 `post_message` 提示（或 PLAN §6 退路）+ 诊断可见；不当作通过；只在进程内保留。
 - **输出**：`redact_sensitive_text`（若白名单可用）或常见模式（`token/secret/password/key=`、`Bearer …`、URL 凭据）+ 头 10 行/尾 30 行 + ≤4000 字符 + 字节上限。
 - **无基线**：首次也如实报告失败，摘要附「若为改动前已存在，请说明」。
 - **manual 测试不记账**：只信插件自己子进程的退出码。
@@ -112,8 +153,9 @@ on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 | `pass` | 退出码 0 且指纹前后一致 | 是 | 放行；诊断记录 |
 | `fail` | 非零退出（带 `non_zero`/`spawn_error` 子类型） | 否 | `continue` 回灌摘要 |
 | `timeout` | 超过 `timeout_seconds`，杀进程组 | 否 | `continue` 回灌「请自己跑完整测试」 |
-| `stale` | 测试前后指纹不一致 | 否 | 放行但在诊断/下轮提醒里标 `stale` |
-| `not_run` | 未配置命令/非 local 后端/指纹不可用/插件自身异常 | 否 | 放行，诊断显示 `not_run` 与原因 |
+| `stale` | 测试前后指纹不一致（含配置新增/删除） | 否 | 当轮 `post_message` 标 `stale` + 诊断显示 |
+| `not_run` | 本应验证但 busy/非 local 后端/Windows/指纹不可用/配置无效/内部异常/清理不完整 | 否 | 当轮 `post_message` 标未验证与原因（或 M0 退路）+ 诊断显示 |
+| `skipped` | 未激活/关闭/非 coding/轮数耗尽/未配置命令（不需要执行验证） | 否 | 只记诊断，不当作未验证、不发未验证提示 |
 
 ## 5. advisor.py / cli.py
 
@@ -165,8 +207,8 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 | 15 | Hermes 版本兼容矩阵（最低/最高） | CI | 收紧 `requires_hermes` |
 | 16 | AGENTS.md 原生注入：目录链、注入时机/顺序、子代理是否继承、cwd≠项目根时的行为（`--in DIR`） | 读 `prompt_builder.py` + 实跑 | 插件在系统提示段补读 `<primary_path>/AGENTS.md` |
 | 17 | `project_id` / `slug` 在删项目重加、换 `HERMES_HOME` 后是否稳定 | 实跑 | 配置改以路径为键，诊断提示重绑 |
-| 18 | 同步验证压力测试：正常/超时/多子进程回收/两会话并发/卸载无残留；Windows 进程组 | 实跑 | 缩短默认超时或降级为「只提示模型自己跑」 |
-| 19 | 指纹路径安全：符号链接逃逸、大小写差异、被删/被替换文件 | 单测 + 实跑 | 收紧为拒绝并 `not_run` |
+| 18 | POSIX 同步验证压力测试：正常/超时/多子进程回收/两会话并发/卸载无残留（Windows 不在此项，见 #31） | 实跑 | 缩短默认超时或降级为「只提示模型自己跑」 |
+| 19 | 指纹路径安全与存在性：符号链接逃逸、大小写差异、被删/被替换文件、测试配置清单新增/删除（absent↔present） | 单测 + 实跑 | 收紧为拒绝并 `not_run`；存在性变化归 `stale` |
 | 20 | `hermes_sdk`（beta）覆盖所需全部面（`pre_verify`→`ContinueTurn`、`pre_llm_call`→`AddContext`、`system_prompt_section`、`command`、`cli_command`、`skill`、`services.settings`、`host_settings`、`on_cleanup`），且 SDK 钩子仍受同样超时约束 | 读 SDK 源码 + 实跑 | 退回 legacy `register(ctx)` |
 | 21 | `ctx.in_delegated_child()` / `fork_origin` 在子代理中的取值；子代理会话的 `project_id` | 实跑 | 子代理一律不激活 |
 | 22 | `hermes plugins remove` 在 gateway 运行时的拒绝行为与 `--force` | 实跑 | 卸载验收写「先停后卸」 |
@@ -180,5 +222,10 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 | 30 | 正常退出后的同组残留进程（含 setsid 逃逸的已知盲区） | 实跑 | 文档写明边界 |
 | 31 | Windows：返回 `platform_unsupported` 且不启动子进程（Job Object 属 M4，不在 v0.1 准入） | 实跑（如有环境）/ 代码审查 | 明确 v0.1 不支持 |
 | 32 | M0 实验隔离：临时 `HERMES_HOME` + 临时 Profile + 临时项目，不碰真实环境 | 流程检查 | 补齐隔离脚本再跑 |
+| 33 | 异常边界注入：`Popen` 异常、输出线程异常、`reap_group` 异常/超时、第二次 `fingerprint` 异常、`post_message` 异常 → 钩子不抛异常，按 `fail(spawn_error)`/`not_run(internal_error|fingerprint_unavailable|cleanup_incomplete)` 落地并尝试当轮可见提示 | 故障注入单测 + 实跑 | 缩小自动化范围或先修边界再实现 |
+| 34 | POSIX 进程组生命周期：`waitid(WNOWAIT)`/pidfd 可用性、leader 未回收窗口内清理同组残留、PGID 复用竞态压力测试、清理超时 ≤2s | 读内核/Python 行为 + 实跑 | 不支持则退回 best-effort 并在诊断/文档标注，不声称完全无竞态 |
+| 35 | 配置优先级与诊断脱敏：高优先级键无效时不回退（`not_run(config_invalid)`）；argv/环境诊断不泄露敏感值 | 单测 + 实跑 | 调整配置解析/诊断 |
+| 36 | 输出合流与脱敏：`stderr=STDOUT` 单管道顺序、头 10/尾 30 行同一流、256 KB 合计上限、超限排空防死锁、跨读取块敏感串脱敏 | 单测 + 100 MB 日志实跑 | 调整缓冲/脱敏策略 |
+| 37 | `skipped/not_applicable` 与 `not_run` 状态落地及当轮提示：未配置命令不记 `not_run`；busy/platform/backend/fingerprint/config/internal/cleanup 记 `not_run` 并可见 | 实跑 + 日志 | 调整状态机/提示退路 |
 
 **M0「只读」定义**：对用户真实环境（真实 Profile、真实仓库、真实配置）只读——不安装/卸载/改配置到真实环境；凡需 install/remove/跑钩子/并发/卸载的实验，一律在临时 `HERMES_HOME` 与临时测试项目里做，结束后删除临时目录。

@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.5）
+# hermes-code-agent 开发计划（v1.6）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -34,9 +34,9 @@
 
 | 编号 | 内容 | 状态 | 批准人 / 日期 | 若被否决的退路 |
 |---|---|---|---|---|
-| E-1 | 只读 `persistence_assembly.open_persistence_reader` + 只读 `projects.db`（集中在 `project_binding.py`）以取「会话→项目」 | **待批准**（未批准前不得写入实现；M0 可以只读方式验证其可行性） | — | 无公开 API 可替代；只能改为按 `cwd` 判项目，但那会推翻生效铁律 → 需另行决策 |
+| E-1 | 只读 `persistence_assembly.open_persistence_reader` + 只读 `projects.db`（集中在 `project_binding.py`）以取「会话→项目」 | **待批准**（技术可行性已核实，仅允许 M0 只读验证；项目约束审批未通过；未批准前不得写入实现） | — | 无公开 API 可替代；只能改为按 `cwd` 判项目，但那会推翻生效铁律 → 需另行决策 |
 
-说明：E-1 **不是**公开 API，而是「只读、可失效、不影响宿主」的显式例外；兼容性承诺只覆盖公开 API，E-1 的失败模式是「不激活」而非报错。白名单允许 import ≠ 官方长期兼容承诺。
+说明：E-1 **不是**公开 API，而是「只读、可失效、不影响宿主」的显式例外；兼容性承诺只覆盖公开 API，E-1 的失败模式是「不激活」而非报错。白名单允许 import ≠ 官方长期兼容承诺。**审批状态口径：技术可行性已核实 ≠ 项目约束审批通过 ≠ 允许正式实现**；文档任何位置不得把可行性表述为已批准。
 
 工程纪律：**除白名单外零 import**（CI 用 `plugin_api.json` 静态校验）；**不写 Hermes 全局配置**；**fail-closed**（任何判定/读取失败 → 未激活或 `not_run`，不抛错、不影响回合）；**钩子里不做慢 I/O**（`pre_tool_call` 超时 fail-closed，v0.1 不注册）；**资源可回收**（`ctx.on_unload()` 终止子进程、清缓存）。
 
@@ -62,9 +62,10 @@
 | 优先级 | 依据 | 处理 |
 |---|---|---|
 | 1 | 公开项目上下文 API（若核实存在且可用） | 首选 |
-| 2 | 只读数据库：`sessions.project_id` → `projects.primary_path`（`SELECT primary_path FROM projects WHERE id=? AND archived=0`，与核心 `active_project_primary_path()` 一致；核心不回退 `project_folders`） | 当前已核实可用的兼容方案 |
+| 2 | 只读数据库：`sessions.project_id` → `projects.primary_path`（`SELECT primary_path FROM projects WHERE id=? AND archived=0`，与核心 `active_project_primary_path()` 一致；核心不回退 `project_folders`） | **仅技术可行性已核实（M0 只读可验证）；项目约束审批未通过；正式实现未获准（E-1 待批准，见 §2.1）** |
 | 3 | 无法确认 | **不激活**，并在诊断里写明原因 |
 
+- **状态口径**：技术可行 ≠ 审批通过 ≠ 允许实现。未获 E-1 批准前，上表第 2 行仅作为 M0 调研与退路决策依据，不得进入实现。
 - 永不改成按 `cwd`/git 根目录自动激活（破坏生效铁律）。
 - **项目稳定标识（测试命令配置的键）**：`project_id` 是 Hermes 数据库内的标识，删项目重加/换 `$HERMES_HOME`/换机器可能变。`autotest.commands` 的键按顺序匹配：**`project_id` → 项目 `slug` → 主目录绝对路径**（`primary_path`），首个命中为准；诊断里显示命中哪个键并警告「用 id 写的键在项目重建后可能失效」。M0 验证 `project_id`/`slug` 的生成与重建后是否稳定。
 - **本机 v1.1.1 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived`、`primary_path`（表结构相对 v1.0.5 未变，只新增了 `project_agents` 等 4 张表）。
@@ -79,16 +80,17 @@
 - 在 `pre_verify`（收尾闸门）里直接跑该项目**用户显式配置的快速测试**，硬超时显著小于钩子超时（默认 **20 s**，可配，上限留余量）。
 - 退出码 0 → 放行；非 0 → `continue` 回灌摘要，模型修复后再验证（`max_repair_rounds`，默认 2，同时受宿主 `max_verify_nudges`=3 约束）。
 - 超时 → 回灌「测试超时，请你自己用 `terminal` 跑完整测试并修复」（顺带走宿主审批）。
-- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：键可为 `project_id` / `slug` / 主目录绝对路径 → argv 列表，按 id→slug→路径首个命中；未列出的项目不执行）。
+- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：键可为 `project_id` / `slug` / 主目录绝对路径 → argv 列表，按 id→slug→路径首个命中；未列出的项目不执行）。**配置优先级与错误**：高优先级键存在但值无效（空列表、非 `list[str]`、非法键值）时禁止回退到低优先级键，视为配置错误 → `not_run(config_invalid)`（诊断与当轮提示，不执行任何命令）；只有高优先级键不存在才继续匹配。未命中任何键属于未启用验证 → `skipped(no_command)`（不记 `not_run`）。诊断只显示命中键、可执行文件名与脱敏后的参数摘要，不完整回显可能含敏感信息的 argv。
 - **删除 v0.1 的**：基线机制（会吞掉首次编辑引入的失败；改为报告全部失败，并提示模型判断是否与本次改动有关）、`fast_command`（占位符注入风险 + `pytest <源文件>` 收集不到测试会以退出码 5 误判失败）、后台防抖/单飞/代际、`post_tool_call` 记账（`pre_verify` 的 `changed_paths` 已足够）、人工测试记账（只跑一个用例/`| tail`/`|| true` 都会造成假通过；只信插件自己子进程的退出码）。
 - 状态拆分：**执行状态**（queued/running/completed）与**验证结果**（pass/fail/timeout/stale/not_run）分开；`running` 不许当通过；`not_run` 明确标记未验证，不假装测过。
 - **轮数语义（写清楚）**：`max_repair_rounds = N` 表示「最多 N 次修复机会」→ 自动验证最多发生 N+1 次：初始验证（`attempt=0`）→ 失败回灌（`attempt` 变 1）→ 修复后第 1 次复验（`attempt=1`）→ … → 修复后第 N 次复验（`attempt=N`）；`attempt > N` 时不再验证。宿主 `agent.max_verify_nudges`（默认 3）是另一个天花板。
-- **指纹为准（并写清边界）**：`pass` 的承诺只有两条——「测试命令退出码 0」+「被监控文件集合（`changed_paths` + 测试配置清单）前后指纹一致」；**不承诺整个工作区无其它外部修改**（监控集合外的变化不在此列）。TOCTOU：指纹是尽力而为的完整性校验，**不是安全沙箱**（不防恶意并发替换）。M0 核实 `changed_paths` 真实覆盖（是否含删除、未跟踪、目录级变更）。测试前记快照、测试后重算；不一致 → `stale`。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`）；越界/穿越（`../`）/指向项目外的符号链接 → 拒绝并 `not_run`。**正常删除**：`changed_paths` 里的文件不存在时记为「absent」状态（不是错误、不降级）；**读取失败**（权限等非不存在错误）才 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
-- **同步验证在钩子里的耗时**：`timeout_seconds` 默认 20 是待 M0 实测后的暂定值（受 `plugins.hook_callback_timeout` 默认 30 s 与多插件先到先得影响）；M0 必做压力测试：正常完成 / 超时 / 测试再起多个子进程时超时能否全部回收 / 正常退出后是否残留同组后台进程（有则清理并在状态里标注）/ 两会话同时验证互不阻塞不串结果 / 卸载无残留。**进程回收的能力边界**：POSIX 杀整个进程组 + 正常退出后再扫一次组内残留；**自行 `setsid()` 逃出新会话的子进程无法追踪**（不做 cgroup 级保证，文档写明）。Windows 不在此列（v0.1 不支持）。实测后写死默认值。
-- **资源边界（硬约束）**：**整个 `pre_verify` 回调有总预算**（`deadline = min(timeout_seconds, hook_timeout − 5 s)`，默认钩子 30 s → 总预算 ≤ 25 s；其中指纹每次 ≤ 2 s、进程回收/输出线程 join ≤ 2 s、测试命令用剩余时间）；stdout/stderr **有界采集**（裸文本上限 256 KB：头尾缓冲、中间丢弃并标截断；到上限后继续排空管道防子进程阻塞；采集失败不影响超时回收；**绝不把完整输出存进内存**）；指纹读取 ≤ 8 MB、`changed_paths` 最多 200 条、单条路径 ≤ 4096 字符；**并发**：进程内全局最多 2 个验证子进程、同一项目同一时刻 1 个（超限本次 `not_run`，原因 `busy`）；子进程可追踪、超时必回收；内存摘要 ≤ 4 KB。
+- **指纹为准（并写清边界）**：`pass` 的承诺只有两条——「测试命令退出码 0」+「被监控文件集合（`changed_paths` + 测试配置清单）前后指纹一致」；**不承诺整个工作区无其它外部修改**（监控集合外的变化不在此列）。TOCTOU：指纹是尽力而为的完整性校验，**不是安全沙箱**（不防恶意并发替换）。M0 核实 `changed_paths` 真实覆盖（是否含删除、未跟踪、目录级变更）。测试前记快照、测试后重算；不一致 → `stale`。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**存在性也是指纹的一部分**：快照对监控集合每个路径记录「存在性 + 内容 SHA-256」，不存在记 `absent`；测试配置清单即使文件缺失也必须记录 `absent`，测试期间新增/删除配置或文件 → 快照不同 → `stale`。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`）；越界/穿越（`../`）/指向项目外的符号链接 → 拒绝并 `not_run`。**正常删除**：`changed_paths` 里的文件在测试前后均不存在时记为 `absent`（不是错误、不降级）；测试前存在、测试期间被删除属于指纹变化 → `stale`；**读取失败**（权限等非不存在错误）才 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
+- **同步验证在钩子里的耗时**：`timeout_seconds` 默认 20 是待 M0 实测后的暂定值（受 `plugins.hook_callback_timeout` 默认 30 s 与多插件先到先得影响）；M0 必做压力测试：正常完成 / 超时 / 测试再起多个子进程时超时能否全部回收 / 正常退出后是否残留同组后台进程（有则清理并在状态里标注）/ 两会话同时验证互不阻塞不串结果 / 卸载无残留。**进程回收的能力边界**：POSIX 杀整个进程组 + 正常退出后再扫一次组内残留；清理前不提前回收主进程（用 `waitid(WNOWAIT)`/等价机制让 leader 保持 zombie，避免 PGID 在清理前被复用），在 leader 未回收窗口内扫描并清理同组残留后再 reap；不可用平台退回 best-effort 并在诊断标注。清理失败/超时（≤2s）不得抛异常，记 `cleanup_incomplete`；已知仍有残留时不得判 `pass`。**自行 `setsid()` 逃出新会话的子进程无法追踪**（不做 cgroup 级保证，文档写明）。Windows 不在此列（v0.1 不支持）；Windows 大小写/路径规范化只作为独立兼容性单测，不涉及自动执行。实测后写死默认值。
+- **资源边界（硬约束）**：**整个 `pre_verify` 回调有总预算**（`deadline = min(timeout_seconds, hook_timeout − 5 s)`，默认钩子 30 s → 总预算 ≤ 25 s；其中指纹每次 ≤ 2 s、进程回收/输出线程 join ≤ 2 s、测试命令用剩余时间）；stdout/stderr **以 `stderr=STDOUT` 合流为单一有序流**，只保留一份头 10 行 + 尾 30 行（不是两条流各自缓冲），裸文本总上限 **256 KB（stdout+stderr 合计）**，中间丢弃并标截断，到上限后继续排空管道防子进程阻塞；脱敏在最终保留的 head/tail 摘要上统一执行（跨读取块保留 carry-over，避免敏感串被分块漏检，仍属尽力而为）；采集失败不影响超时回收；**绝不把完整输出存进内存**；指纹读取 ≤ 8 MB、`changed_paths` 最多 200 条、单条路径 ≤ 4096 字符；**并发**：进程内全局最多 2 个验证子进程、同一项目同一时刻 1 个（超限本次 `not_run`，原因 `busy`）；子进程可追踪、超时必回收；内存摘要 ≤ 4 KB。
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
-- **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
-- **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**，最小环境变量白名单（剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET`），但**这不是沙箱**——挡不住读 `HOME` 凭据、写项目外文件、访问网络；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
+- **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**状态区分**：`skipped/not_applicable`（未激活、autotest 关闭、非 coding、`attempt > max_repair_rounds`、未配置命令 `no_command`）只记诊断、不当作未验证；`not_run` 只用于「本应验证但无法执行/结果不可信」：`busy`、`platform_unsupported`、`backend_unsupported`、`fingerprint_unavailable`、`config_invalid`、`internal_error`、`cleanup_incomplete`。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
+- **异常边界**：整个 `pre_verify` 外层捕获所有 `Exception`（`Popen`、输出采集线程、`reap_group`、`fingerprint`、`post_message` 等任何未预期异常），不得冒泡影响 Hermes 回合或对话；`Popen` 启动失败归 `fail(spawn_error)`，执行器内部异常归 `not_run(internal_error)` 并按状态表尝试当轮可见提示；清理失败/超时记 `cleanup_incomplete` 且不抛异常；所有分类与注入测试见 DESIGN-DRAFT §4 与 M0 清单 #33。
+- **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**；最小环境变量白名单为 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`，每次验证创建**临时 `HOME`/`TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_*` 等）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。**这不是沙箱**——挡不住读项目文件/写项目外文件/访问网络/执行项目代码；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
 - 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
 ## 7. 其余模块
@@ -107,7 +109,7 @@
 | `workflow.enabled` | `true` | 是否注入纪律 |
 | `workflow.level` | `remind` | `off`/`remind`/`strong`。`strong` = **仅提示级**更严格（要求先给计划再改代码），不具强制执行或权限封锁能力（v0.1 不注册 `pre_tool_call`） |
 | `autotest.enabled` | `true` | 收尾是否跑同步验证 |
-| `autotest.commands` | `{}` | **按项目**：键 `project_id` 或 `slug` 或主目录绝对路径 → argv 列表（如 `["pytest","-q"]`）；按 id → slug → 路径顺序首个命中；未列出不执行 |
+| `autotest.commands` | `{}` | **按项目**：键 `project_id` 或 `slug` 或主目录绝对路径 → argv 列表（如 `["pytest","-q"]`）；按 id → slug → 路径顺序首个命中；**高优先级键存在但值无效 → `not_run(config_invalid)`，禁止回退低优先级键**；未列出不执行（`skipped(no_command)`）；诊断只显示命中键与脱敏摘要 |
 | `autotest.timeout_seconds` | `20` | 同步验证超时（受钩子超时约束） |
 | `autotest.max_repair_rounds` | `2` | 修复后复验次数上限 |
 | `advisor.enabled` | `true` | 配置体检 |
@@ -124,23 +126,28 @@
 - [ ] 运行中卸载：无遗留后台任务、子进程与回调副作用；注意 v1.1.1 起 `hermes plugins remove` 会拒绝删除正在运行的 profile 里的插件（需先停 gateway 或 `--force`），验收步骤按此写。
 - [ ] 命令为 argv、不经 shell（注入用例：文件名含 `; rm -rf` 等不执行）。
 - [ ] 兼容性矩阵：当前基线 Hermes v1.1.1（v1.1.1 源码已复核）；最低/最高支持版本经 CI 验证后写死 `requires_hermes`；不支持版本明确拒绝或降级。
-- [ ] 指纹路径安全：`../`、指向项目外的符号链接、被删除/被替换的文件 → `not_run`，不读项目外文件；Windows 大小写差异处理有测试。
+- [ ] 指纹路径安全：`../`、指向项目外的符号链接、被删除/被替换的文件 → `not_run`，不读项目外文件；Windows 路径规范化/大小写差异作为**独立兼容性测试**（不启动子进程，与 Windows 自动验证执行能力区分）。
 - [ ] 指纹完整性：改动文件改回相同大小（或还原时间戳）但内容不同 → 指纹不一致（`stale`/重跑），不误判一致；超读取预算 → `not_run`。
 - [ ] 轮数语义测试：`max_repair_rounds=2` 时验证最多发生 3 次（初始 + 2 次修复后），第 4 次（`attempt>2`）不再触发。
 - [ ] 任务状态规则有效性（场景测试）：新任务建立记录、决策写入 `decisions.md`、验证后更新 `verification.md`、模拟压缩后仅凭文件恢复任务；测不稳则该能力不作为已实现宣传。
 - [ ] 同步验证压力测试（M0 产出）：超时后多子进程全部回收、正常退出后同组残留进程被清理、两会话并发互不串、卸载无残留。
 - [ ] Windows：v0.1 只验收「正确返回 `platform_unsupported`、不启动任何测试子进程」；Job Object 进程树管理是 M4 的事，不是 v0.1 准入条件。
-- [ ] 删除文件：`changed_paths` 含已删除文件 → 指纹记为 absent、正常继续（不降级 `not_run`）；权限错误 → `not_run`；越界/符号链接逃逸 → 拒绝。
+- [ ] 删除文件与存在性：`changed_paths` 含已删除文件（前后均 absent）→ 指纹记为 absent、正常继续（不降级 `not_run`）；测试期间新增/删除文件（含 `pytest.ini`/`package.json`/`go.mod` 等测试配置清单文件）→ 快照不同 → `stale`；权限错误 → `not_run`；越界/符号链接逃逸 → 拒绝。
+- [ ] 配置优先级：高优先级键存在但值无效（如 `project_id` 配置非法、`slug` 合法）→ `not_run(config_invalid)`，不得静默执行低优先级命令；诊断不回显完整敏感 argv。
+- [ ] 异常边界：注入 `Popen`/输出线程/`reap_group`/第二次 `fingerprint`/`post_message` 异常与回收超时 → 钩子不抛出、不破坏对话，按 `fail(spawn_error)` / `not_run(internal_error|fingerprint_unavailable|cleanup_incomplete)` 落地并尝试当轮可见提示。
+- [ ] 进程组生命周期：POSIX 正常退出与超时路径在 leader 未回收（`WNOWAIT`/等价）窗口内清理同组残留，PGID 复用竞态有压力测试；清理失败记 `cleanup_incomplete` 且不判 `pass`。
+- [ ] 输出采集：stdout/stderr 单管道合流顺序正确、头 10/尾 30 行来自同一合流流、256 KB 合计上限、超限排空防死锁、跨读取块敏感串脱敏有效。
+- [ ] `skipped/not_applicable` 与 `not_run` 区分：未激活/关闭/非 coding/轮数耗尽/未配置命令只记诊断；本应验证但环境限制/配置错误/内部异常必须记 `not_run` 并触发当轮提示（或 M0 确认的退路）。
 - [ ] `stale`/`not_run` 当轮可见：当前会话收到一条「未验证」提示（或 M0 确认的退路），且 `/code-agent status` 显示原因。
 
 其余验收沿用 v1.0（激活、纪律三档、`attempt` 从 0 起算、状态语义、脱敏截断、环境变量过滤、故障注入、LRU/TTL、卸载验收、钩子耗时）。
 
 ## 10. 里程碑（调整依赖关系）
 
-- **M0 契约核实 + 价值对照**（**对真实环境只读**：不碰用户的真实 Profile/配置/仓库；需要安装、卸载、并发、钩子实跑的实验一律在**隔离的临时 `HERMES_HOME` + 临时 Profile + 临时测试项目**里做，测完删除临时目录）：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。
+- **M0 契约核实 + 价值对照**（**对真实环境只读**：不碰用户的真实 Profile/配置/仓库；需要安装、卸载、并发、钩子实跑的实验一律在**隔离的临时 `HERMES_HOME` + 临时 Profile + 临时测试项目**里做，测完删除临时目录）：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**异常边界注入与 POSIX 进程组生命周期（含 PGID 复用竞态）**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。
 - **M1 基础工作流**（含规则集与任务生命周期，**可独立发布**）：激活、捆绑技能 `skill/SKILL.md`（规则集）+ 系统提示段/每轮提醒（`AGENTS.md` 走原生注入，不重造）、`/plan` 纪律、任务状态文件约定、体检、双诊断入口。
-- **M2 验证执行器**（**可独立发布**）：按项目配置的命令、argv 解析与校验、同步执行、超时杀进程组、快照/指纹、状态机、脱敏输出与诊断。
-- **M3 自动纠错闭环**：`pre_verify` 回灌、修复后复验、轮数控制、`stale` 识别、收尾消息。
+- **M2 验证执行器**（**可独立发布**）：按项目配置的命令（含高优先级无效配置拒绝规则）、argv 解析与校验、同步执行、异常边界、超时杀进程组与回收、存在性快照/指纹、可信状态机（`pass`/`fail`/`timeout`/`stale`/`not_run` 与 `skipped` 区分）、有界合流输出与脱敏、诊断；**只产出结果，不自动回灌或重试**。
+- **M3 自动纠错闭环**：在 M2 可信结果之上增加 `pre_verify` 失败/超时回灌（`continue`）、模型修复后复验、`max_repair_rounds`/宿主 nudge 轮数控制、`stale`/`not_run` 当轮可见提示与收尾消息；M2 的判定/清理/状态验收不依赖 M3。
 - **M4 协作与发布**：多代理规范、文档契约、卸载与 Windows、CI/发布、性能与 Token 评估。
 - **M5 长期能力（预留，不做）**：repo-map、任务断点恢复、多代理协调、独立代码审查、项目知识积累、变更影响分析。
 
@@ -150,7 +157,8 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 ## 11. 效果评估（先于 M2 做，带数字门槛）
 
 - 实验设计：4 组对照（原版 / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型）+ 10～20 个小型编码任务（含故意引入的回归）；**固定模型、Harness 版本、环境与 Token 预算**；同一任务**配对比较**、每组重复 ≥3 次、**随机化执行顺序**。
-- 指标：任务成功率、回归引入率、验证可信率、**人工干预次数**、Token 消耗、误报回灌率、收尾中位延迟。**统计口径**：除注明外均按「任务」计（每组重复取平均，同时报告最差值）；这是**工程准入实验**，不是统计显著性证明（10～20 任务 × ≥3 次只够判方向）。
+- **控制变量**：四组必须使用**完全相同的测试命令、测试套件/覆盖范围、验证成功标准与超时**；成功/回归由外部评分器按隐藏测试判定，不采信模型自述；记录每组实际执行的命令与退出码；固定模型、Harness 版本、环境与 Token 预算，同一任务配对、重复 ≥3 次并随机化顺序。
+- 指标：任务成功率、回归引入率、验证可信率、**人工干预次数**、Token 消耗、误报回灌率、收尾中位延迟。**统计口径**：除注明外均按「任务」计（每组重复取平均，同时报告最差值）；这是**工程准入实验**，不是统计显著性证明（10～20 任务 × ≥3 次只够判方向）；「假通过率为 0」仅表示**实验样本内未观察到假通过**，不宣传为所有失败路径的绝对证明。
 - **Go / No-Go 数字门槛**（对照「原版」；不满足即不发布 auto-test，只发体检 + 规则集）：
   - 任务成功率（按任务计、对重复取平均）：**不得低于原版**（非劣效），且满足「绝对提升 ≥ 10 个百分点」或「原版已 ≥ 90% 且新版 ≥ 原版」；回归引入率不得高于原版。
   - 验证可信率：标 `pass` 的结果 **100%** 可复现为真通过（出现一条假通过即不达标）。
@@ -181,3 +189,17 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - 校验命令：SDK 插件用 `hermes plugins manifest <dir> --check` 与 `hermes plugins validate <dir> --require-sdk`。
 - **例外 E-1 公开面现状**：v1.1.1 的 `plugin_api.json` 有 `persistence_assembly`（可读会话行），但**没有**「会话→项目」公开接口，SDK 也没有；`projects.db` 无公开读取途径 → E-1 已在 §2 写为需批准的显式只读例外。
 - **Windows**：v0.1 同步自动验证不支持 Windows（Job Object 放 M4）。
+
+
+## 15. v1.6 评审修订记录（2026-12-25）
+
+- **P0-1 E-1 状态**：§2.1/§5 统一为三态口径（技术可行已核实 / 项目约束审批未通过 / 正式实现未获准），删除「当前已核实可用」的误导表述，未批准前仅允许 M0 只读验证。
+- **P0-2 异常边界**：新增整个 `pre_verify` 外层异常边界与状态映射（`Popen`→`fail(spawn_error)`；输出线程/`reap_group`/指纹/`post_message` 异常不冒泡；执行器内部异常→`not_run(internal_error)`，清理失败→`cleanup_incomplete`），并列为 M0 独立验证项（DESIGN §9 #33）。
+- **P0-3 POSIX 进程组生命周期**：清理前不提前 reap leader（`waitid(WNOWAIT)`/等价机制保持 PGID 不被复用），在未回收窗口内扫描清理同组残留后再 reap；清理 ≤2s、失败记 `cleanup_incomplete`、已知残留不判 `pass`；列为 M0 压力测试 #34。
+- **P1-4 指纹存在性**：快照记录每个监控路径（含固定测试配置清单）的「存在性 + SHA-256」，缺失记 `absent`；测试期间新增/删除配置 → `stale`。
+- **P1-5 输出采集**：明确 `stderr=STDOUT` 单管道合流、同一份头 10/尾 30 行、256 KB 为 stdout+stderr 合计、跨读取块脱敏 carry-over、尽力而为。
+- **P1-6 `not_run` 状态机**：区分 `skipped/not_applicable`（未激活/关闭/非 coding/轮数耗尽/未配置命令）与 `not_run`（本应验证但 busy/platform/backend/fingerprint/config/internal/cleanup 原因）；伪代码全部路径显式记录，`not_run` 必须触发当轮可见提示（或 M0 确认退路）。
+- **P1-7 配置优先级**：高优先级键存在但值无效时禁止回退低优先级键 → `not_run(config_invalid)`；诊断只显示命中键与脱敏摘要。
+- **P1-8 环境变量边界**：白名单收紧为 `PATH/LANG/LC_ALL/VIRTUAL_ENV`，临时 `HOME/TMPDIR`，不继承宿主 `HOME/PYTHONPATH/PYTHONHOME/LD_*`；`PATH` 解析可执行文件并记录；明确不是凭据隔离/沙箱。
+- **P1-9 对照实验**：四组统一测试命令/覆盖范围/成功标准/超时，外部评分器判成功，记录实际命令与退出码；零假通过仅限实验样本内表述。
+- **P2-10/11 一致性**：M0 #18 移除 Windows 进程组（Windows 仅保留独立路径规范化单测与 `platform_unsupported` 验收）；明确 M2=可信执行/判定/状态（不回灌不重试）、M3=回灌/修复复验/轮数/可见提示闭环。
