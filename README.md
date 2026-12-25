@@ -1,15 +1,14 @@
 # hermes-code-agent
 
-一个为 Hermes Agent 做的**编程工作流插件**：把 Hermes 已有的编程能力（`/plan`、checkpoints、auto-lint、`hermes verify`、AGENTS.md 分层注入、`delegate_task`）串成默认工作流。以 Claude Code 等领先开源编程客户端的规矩为蓝本。
+一个为 Hermes Agent 做的**软件工程工作流增强层**（纯插件）：把 Hermes 已有的编程能力（`/plan`、auto-lint、`hermes verify`、AGENTS.md 分层注入、checkpoints、`delegate_task`）串成默认工作流。以 Claude Code 等领先开源编程客户端的规矩为蓝本。
 
-**两条硬约束**：不改 Hermes 核心；纯插件、只用公开插件接口、可装可卸、卸载零残留。
-
-> English: a pure-plugin coding-workflow harness for Hermes Agent, modeled on Claude Code — wires Hermes' existing capabilities into a default workflow. No core changes, no persistent state.
+**硬约束**：不改 Hermes 核心；只用公开插件接口；可装可卸、不写 Hermes 全局配置与 `plugin-data`；安全优先于自动化、验证必须有证据、插件不能成为新负担。
 
 ## 文档
 
-- [`docs/PLAN.md`](docs/PLAN.md) — 唯一基准文档：定位、已定原则、插件设计、配置字段、开发路线、验收标准与风险。
+- [`docs/PLAN.md`](docs/PLAN.md) — 开发计划 v1.1（调研阶段）：定位、约束、决策、里程碑、验收口径。
+- [`docs/DESIGN-DRAFT.md`](docs/DESIGN-DRAFT.md) — 设计草稿（M0 后定稿）：模块细节、M0 契约核实清单。
 
 ## 状态
 
-调研阶段：开发计划 v1.0（整合多轮评审），尚未开始编码；下一步是先做 M0 契约核实（见 `docs/PLAN.md` §9/§10）。
+调研阶段：计划已吸收多轮外部评审；**尚未编码**。下一步是 M0 契约核实与价值对照（见 PLAN §10）。

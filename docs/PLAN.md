@@ -1,276 +1,137 @@
-# hermes-code-agent 开发计划
+# hermes-code-agent 开发计划（v1.1）
 
-> 状态：**调研阶段整合版（v1.0）**——已吸收多轮外部评审意见，尚未开始编码。
-> 本文是项目唯一基准文档：定位、硬约束、插件设计、配置、验收、里程碑、风险。
+> 状态：**调研阶段**（已吸收多轮外部评审），尚未编码。本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
 ## 1. 定位
 
-一个**纯插件**，把 Hermes 已有的编程能力（`/plan`、checkpoints、auto-lint、`hermes verify`、AGENTS.md 分层注入、`delegate_task`）**串成默认工作流**——补的是「默认值与流程」，不是「引擎」。
+**Hermes 的默认软件工程工作流增强层**（纯插件）：让 Hermes 把已有的编程能力组织成一条默认工作流，而不是做一个「自动测试插件」：
 
-**为什么是这一层**：同一个模型在 Claude Code 里编程更强，差异在外壳（harness）的五个机制——① 项目约定每轮注入上下文；② 编辑后 lint/测试结果自动回灌、当场自修；③ 测试/git/搜索的工具授权不打断工作链；④ 自动压缩与续做保住长任务；⑤ 子代理并行做探索/审查。Hermes 的 ①③④⑤ 以及 lint 反馈、验证执行器、checkpoints、hook 系统**都已经有**，多数只是默认关闭或没串起来。本插件做三件事：**接线**（把已有机制串成默认流程）、**体检**（只读检查默认值并给出建议命令，不代改）、**规则集**（捆绑技能里的编码纪律）。
+1. 理解项目（AGENTS.md、项目结构）→ 2. 分析需求 → 3. 制定计划（`/plan`）→ 4. 按项目规范改代码 → 5. 自动验证修改 → 6. 按错误修复 → 7. 独立审查 → 8. 更新必要文档 → 9. 保存任务进度 → 10. 确认交付。
 
-**与 Hermes 内置 `verify_on_stop` / `verify_guidance` 的关系**：Hermes 已有「证据台账」（`agent/verification_evidence.py`）被动记录模型是否在改动后跑过验证命令，并在收尾时提醒模型去跑；但**它从不自己跑测试**。本插件的增量是：编辑后后台**自动跑**测试、失败自动回灌、无需模型多花一轮去「决定要不要跑」。这个增量是否值得，由 §10 效果评估回答（不达标就只发布体检 + 规则集）。
+**为什么是这一层**：同一个模型在 Claude Code 里更强，差异在外壳（harness）——① 项目约定每轮注入；② 编辑后反馈自动回灌；③ 工具授权不打断工作链；④ 压缩/续做保住长任务；⑤ 子代理并行。Hermes ①③④⑤ 和 lint、验证执行器、checkpoints、hook 系统**都已经有**，多数只是默认关闭或没串起来。插件做三件事：**接线**、**体检**（只读给建议，不代改）、**规则集**（捆绑技能）。
 
-## 2. 硬约束与依赖边界
+**与内置 `verify_on_stop` 的关系**：Hermes 已有被动「证据台账」（记录模型是否跑过验证、收尾时提醒），但**从不自己跑测试**。插件的增量是「不需要模型多花一轮去决定要不要跑」。是否真值得，由 §12 对照实验决定；不达标只发布体检 + 规则集。
 
-项目所有者的两条硬要求：
+## 2. 硬约束与边界
 
-1. **以 Claude Code（及其他靠前开源客户端）的规矩为蓝本**。
-2. **绝不修改 Hermes 核心**。插件可装、可卸，卸载后 Hermes 与项目回到装之前的样子。
+两条硬要求：**以 Claude Code（等靠前开源客户端）规矩为蓝本**；**绝不修改 Hermes 核心**，可装可卸、卸载后 Hermes 与项目回到装之前的样子。
 
-依赖分三层，边界写死：
+**三条项目级原则**（新增，写进评审清单）：
+
+1. **安全优先于自动化**：任何自动执行、文件修改、Git 操作、外部访问，都不能为追求自动化绕过 Hermes 原有的权限控制。
+2. **验证必须有证据**：没有真实测试退出码、没有匹配当前工作区的文件指纹，就不能把任务记为「已验证」。
+3. **插件不能成为新负担**：不得显著增加延迟、Token 消耗与用户操作次数；每个自动化机制都要证明收益。
+
+依赖分三层：
 
 | 层 | 内容 | 规则 |
 |---|---|---|
-| (a) 公开插件接口 | `register(ctx)`；hook：`pre_llm_call` / `post_tool_call` / `pre_verify`（v0.2 才考虑 `pre_tool_call`、`transform_tool_result`）；`ctx.get_config` / `ctx.set_config`；`ctx.post_message`；`ctx.session_cwd()`；`ctx.dispatch_tool`；`ctx.register_skill`；`ctx.register_cli_command(name=, help=, setup_fn=, handler_fn=)`；`ctx.register_command`（会话内斜杠命令）；`ctx.register_system_prompt_section`（渲染函数收到含 `session_id`/`conversation_id`/`cwd`/`profile_name`/`platform` 的只读映射）；`ctx.on_unload`；`ctx.spawn_task` | 只用这些 |
-| (b) 只读数据契约 | `persistence_assembly.open_persistence_reader`（白名单内）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（唯一非 API 耦合，见 §5）；`hermes config get <key>` 或只读解析 `config.yaml` 读全局配置 | 只读、不建库、不迁移、失败即降级 |
-| (c) 禁止 | 任何其他 Hermes 内部模块 import；写 Hermes 源码或配置；用 `ctx.state` / `plugin_data_dir()` 存状态 | 永不 |
+| (a) 公开插件接口 | `register(ctx)`；hook：`pre_llm_call` / `pre_verify`（`post_tool_call`、`pre_tool_call`、`transform_tool_result` 等留待需要时）；`ctx.get_config`；`ctx.post_message`；`ctx.session_cwd()`；`ctx.register_skill`；`ctx.register_cli_command`；`ctx.register_command`（会话内斜杠命令）；`ctx.register_system_prompt_section`；`ctx.on_unload`；`ctx.dispatch_tool` | 只用这些 |
+| (b) 只读数据契约 | `persistence_assembly.open_persistence_reader`（白名单内）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（唯一非 API 耦合）；`hermes config get <key>` 或只读解析 `config.yaml` | 只读、失败即降级 |
+| (c) 禁止 | 任何其他 Hermes 内部模块 import；写 Hermes 全局配置/源码；用 `ctx.state` / `plugin_data_dir()` 存状态 | 永不 |
 
-工程纪律（写进代码评审与测试）：
+工程纪律：**除白名单外零 import**（CI 用 `plugin_api.json` 静态校验）；**不写 Hermes 全局配置**；**fail-closed**（任何判定/读取失败 → 未激活或 `not_run`，不抛错、不影响回合）；**钩子里不做慢 I/O**（`pre_tool_call` 超时 fail-closed，v0.1 不注册）；**资源可回收**（`ctx.on_unload()` 终止子进程、清缓存）。
 
-- **除白名单外零 import**：只 import `hermes_cli/data/plugin_api.json` 里列出的名字（如 `persistence_assembly`）；CI 用 `plugin_api.json` 做静态契约校验。
-- **不写 Hermes 全局配置**（不 `hermes config set`、不改 `config.yaml`）。
-- **零持久状态**：`hermes plugins remove` 不删 `plugin-data/`，所以不用 `ctx.state` / `plugin_data_dir()`；运行状态只在进程内存。
-- **资源可回收**：`ctx.on_unload()` 里取消计时器、终止子进程组、清空缓存；运行中禁用插件时 hook 不一定立即解除（官方说明），回调要能容忍卸载后的状态。
-- **fail-closed**：任何判定/读取/解析失败 → 视为未激活或 `not_run`，不抛异常、不影响 Hermes 正常回合。
-- **`pre_tool_call` 里零 I/O**：该钩子超时 **fail-closed**（超时会阻断全部工具调用）。
+## 3. 状态边界（解决「零持久状态 vs 项目状态」的冲突）
 
-## 3. 已定原则（项目级，不再逐次讨论）
+| 类别 | 位置 | 规则 |
+|---|---|---|
+| Hermes 全局状态 | `config.yaml`、`plugin-data/` | 插件**不写**（`hermes plugins remove` 不删 `plugin-data/`，用了就残留） |
+| 项目级任务状态 | 项目内 `.hermes/code-agent/`（`current-task.md`、`decisions.md`、`verification.md`） | 由**模型按规则集写入**，插件本身不写；卸载**不删**这些用户文档 |
+| 运行时缓存 | 进程内存 | TTL + LRU 有上限 |
 
-- **生效铁律**：只对「已归属 Hermes 项目 + 项目已设目录」的会话生效；无项目归属的会话完全不激活。装了插件的项目全局生效，不做逐项目询问。
-- **文档位置**：项目文档全部放项目目录内（`docs/` 为主；机器状态/缓存进 `.hermes/`），不污染 Hermes 系统；弃坑时删项目目录即可全清。
-- **文档维护契约**：架构/设计/roadmap 在关键节点更新、diff 经用户批准；日常小知识走 Hermes memory 自动捕获。
-- **checkpoints**：属 Hermes 全局设置，插件**只检测并提示**，不代用户开启。
-- **对标对象**：Claude Code 为主，兼顾 Codex CLI、Gemini CLI、Aider、OpenCode、Cline/Roo Code。
-- **调研优先**：先做 M0 契约核实（§9），假设不成立就改计划而不是硬写代码。
+## 4. 已定原则
 
-## 4. 对标：Claude Code 规矩 → 本插件落地
+- **生效铁律**：只对「已归属 Hermes 项目 + 项目已设目录」的会话生效；无项目归属完全不激活；装了插件的项目全局生效，不逐项目询问。
+- **文档位置**：项目文档放项目目录内 `docs/`；文档维护契约＝关键节点更新 + diff 经用户批准，不自动重写；日常小知识走 Hermes memory。
+- **checkpoints**：全局设置，插件**只检测并提示**，不代用户开启。
+- **调研优先**：先 M0 契约核实 + 价值对照，假设不成立就改计划而不是硬写代码。
 
-| Claude Code 机制 | 本插件怎么做 |
-|---|---|
-| CLAUDE.md 每轮自动进上下文 | 不重造：Hermes 已有 AGENTS.md 分层注入；工作流规矩写进项目 `AGENTS.md` + 捆绑技能 |
-| Plan Mode（先计划再动手） | 沿用内置 `/plan`（纪律级，非封锁）＋规则集约束；v0.1 不做工具封锁 |
-| Stop hook 强制验证 | `pre_verify` 钩子：本轮编辑过代码且未验证时，报告后台测试结果，失败返回 `{"action":"continue","message":...}` 回灌给模型自修（§7.2） |
-| 编辑后自动 lint | Hermes 已内置默认开启，不重复做 |
-| 检查点 / `/rewind` | **只检测、只提示**（§7.3） |
-| 架构/设计/roadmap 关键节点更新 + 人批准 diff | 捆绑技能 + 规则，不自动重写 |
-| 探索/审查子代理并行 | 规则集约定用 Hermes 的 `delegate_task`（已有） |
-| 权限/信任（hooks 与项目命令需确认） | 自动执行的测试命令**必须由用户显式配置**；探测出的命令只作建议，不默认执行（§7.2 信任模型） |
+## 5. 生效判定（三级）
 
-## 5. 生效判定
+| 优先级 | 依据 | 处理 |
+|---|---|---|
+| 1 | 公开项目上下文 API（若核实存在且可用） | 首选 |
+| 2 | 只读数据库：`sessions.project_id` → `projects.primary_path`（`SELECT primary_path FROM projects WHERE id=? AND archived=0`，与核心 `active_project_primary_path()` 一致；核心不回退 `project_folders`） | 当前已核实可用的兼容方案 |
+| 3 | 无法确认 | **不激活**，并在诊断里写明原因 |
 
-- 链：**会话 → 项目（`sessions.project_id`）→ 项目主目录（`projects.primary_path`）**。
-- `project_id` 为空、项目不存在/已归档、主目录为空或路径不存在 → **完全不激活**（所有 hook 直接返回）。
-- 读取方式（全部只读）：
-  - **会话 → `project_id`**：`persistence_assembly.open_persistence_reader(profile_scope().profile_dir)` → `store.sessions.get(session_id).as_session_row()["project_id"]`（官方 `hermes_state` 弃用表给出的替代路径；不用已弃用、v0.27 将移除的 `hermes_state.SessionDB`）。
-  - **`project_id` → `primary_path`**：标准库 `sqlite3` 以 `mode=ro` 打开 `$HERMES_HOME/projects.db`，执行 `SELECT primary_path FROM projects WHERE id=? AND archived=0`（与核心 `active_project_primary_path()` 的查询一致；核心也只认 `projects.primary_path`，不回退 `project_folders`）。路径需 `resolve()` 后存在且是目录。
-  - **本机 v1.0.5 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived` 列与 `primary_path`。其他版本缺列 → 未激活。
-  - 耦合治理：查询前 `PRAGMA table_info` 列探测、`PRAGMA user_version` 版本探测；CI 用真实 `projects.db` 做 schema 契约测试；不提供目录白名单逃生口（会弱化生效铁律）。
-  - 不采纳「`session.cwd` 或 git 根目录落在项目目录内即激活」的替代方案（会破坏生效铁律）。
-- **缓存**：判定结果按 `session_id` 内存缓存（TTL 60 s、LRU 上限），不在每个 hook 里读库。
+- 永不改成按 `cwd`/git 根目录自动激活（破坏生效铁律）。
+- **本机 v1.0.5 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived`、`primary_path`。
+- 路径 `resolve()` 后必须是目录；列缺失/版本变化 → 不激活；`PRAGMA table_info`/`user_version` 探测 + CI schema 契约测试。
+- 缓存：按 `session_id` 内存缓存，**短 TTL + 主动失效**（每次 `pre_llm_call` 复核项目是否仍存在/未归档/目录仍在；任何一项变了立刻失效），不只靠 TTL。
+- **子代理项目身份**：`delegate_task` 子会话若没有 `project_id` 则不激活（fail-closed）；只有核实过的继承关系才继承项目身份，**不凭相同 `cwd` 推断**（M0 验证子会话归属字段）。
 
-## 6. 插件形态
+## 6. 自动测试：v0.1 采用「同步验证」方案（架构决策）
 
-### 6.1 目录结构
+评审指出后台方案（防抖/单飞/代际/running/stale/第二通道）复杂度高且存在「任务已结束、测试还没完」的缺口。**v0.1 决定改为同步验证**，把复杂度留给以后：
 
-```
-hermes-code-agent/                  # 仓库根 = 插件目录，可整目录安装
-├── plugin.yaml                     # 清单（manifest v2）
-├── __init__.py                     # register(ctx)：注册 hook / skill / 命令
-├── activation.py                   # 生效判定 + 缓存
-├── workflow.py                     # 纪律注入（系统提示段 + pre_llm_call）
-├── autotest.py                     # 后台测试（记账、代际、防抖、单飞、子进程、回灌）
-├── advisor.py                      # 配置体检（只读检测 + 建议命令）
-├── cli.py                          # 两个诊断入口
-├── skill/SKILL.md                  # 捆绑技能：规则集（单一来源）
-├── tests/                          # pytest（隔离 HERMES_HOME）
-├── docs/PLAN.md                    # 本文件
-└── README.md
-```
+- 在 `pre_verify`（收尾闸门）里直接跑该项目**用户显式配置的快速测试**，硬超时显著小于钩子超时（默认 **20 s**，可配，上限留余量）。
+- 退出码 0 → 放行；非 0 → `continue` 回灌摘要，模型修复后再验证（`max_repair_rounds`，默认 2，同时受宿主 `max_verify_nudges`=3 约束）。
+- 超时 → 回灌「测试超时，请你自己用 `terminal` 跑完整测试并修复」（顺带走宿主审批）。
+- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：`project_id → argv 列表`，未列出的项目不执行）。
+- **删除 v0.1 的**：基线机制（会吞掉首次编辑引入的失败；改为报告全部失败，并提示模型判断是否与本次改动有关）、`fast_command`（占位符注入风险 + `pytest <源文件>` 收集不到测试会以退出码 5 误判失败）、后台防抖/单飞/代际、`post_tool_call` 记账（`pre_verify` 的 `changed_paths` 已足够）、人工测试记账（只跑一个用例/`| tail`/`|| true` 都会造成假通过；只信插件自己子进程的退出码）。
+- 状态拆分：**执行状态**（queued/running/completed）与**验证结果**（pass/fail/timeout/stale/not_run）分开；`running` 不许当通过；`not_run` 明确标记未验证，不假装测过。
+- **指纹为准**：测试前记快照、测试后重算（改动文件 + 测试配置清单 `pyproject.toml`/`package.json`/`pytest.ini` 等的 `mtime_ns,size`，小文件加内容摘要）；前后不一致 → `stale`，不作为证据；`pre_verify` 的「快」指不读大文件、不做网络/数据库 I/O，只做轻量 stat。
+- **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**，最小环境变量白名单（剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET`），但**这不是沙箱**——挡不住读 `HOME` 凭据、写项目外文件、访问网络；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
+- 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
-### 6.2 清单（`plugin.yaml` 要点）
+## 7. 其余模块
 
-- `manifest_version: 2`、`api_version: 1`、`name`、`version`、`description`、`license`、`homepage`、`tags`。
-- `requires_hermes: ">=<已测试版本>"`（加载时硬校验；版本实测后填）。
-- `provides_hooks: [pre_llm_call, post_tool_call, pre_verify]`（v0.1 不声明 `pre_tool_call`）。
-- `config_schema` 是**扁平映射**（`api_url: {type: str, default: ..., description: ...}`），不是 JSON Schema 嵌套；类型 `str/int/float/bool/list/dict/secret`。
-- `config_keys: [checkpoints, agent.max_verify_nudges]`——声明本插件只读的核心配置键（只读，不写）。
-- 没有 `entry` 字段：自动发现 `__init__.py` 的 `register(ctx)`。
+- **纪律注入**：`register_system_prompt_section`（新会话冻结，渲染函数可用会话信息判定激活）+ `pre_llm_call` 每轮动态复核激活并注入一行提醒（压缩后靠它兜底）。
+- **任务生命周期**：规则集要求模型在关键节点维护 `.hermes/code-agent/`（当前任务/决策/验证记录）——保长任务、压缩恢复、断点续做；插件只提示路径、不代写。
+- **配置体检 + 双诊断入口**：`hermes code-agent status`（插件/配置/版本/环境）与会话内 `/code-agent status`（激活状态、项目、目录、开关、最近验证结果与失败类型）；体检只读列建议项（checkpoints、审批策略、自动压缩、`max_verify_nudges`、auto-lint）+ 可复制命令，**不代改**。全局 checkpoints 读取用 `hermes config get` 或只读解析 `config.yaml`（`ctx.get_config` 只读插件自己的命名空间），提示文案为「当前 Profile 的全局配置未启用」。
+- **多代理协作（规则层，不做调度器）**：角色（Explorer 只读 / Implementer / Reviewer / Tester）、文件所有权（同一文件串行；不同文件可并行；Git 操作由主代理统一执行）、只读探索可并行；写进规则集与验收。
+- **捆绑技能**：规则集为单一来源；v0.1 仍不注册 `pre_tool_call`。
 
-### 6.3 配置字段（落在 `plugins.entries.hermes-code-agent.settings`）
+## 8. 配置（v0.1 精简为 6 项）
 
-| 键 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `workflow.enabled` | bool | `true` | 是否注入工作流纪律 |
-| `workflow.level` | str（`remind` / `strict` / `off`） | `remind` | `remind`=每轮提醒；`strict`=额外要求先给计划再改代码（仍是纪律，不封锁） |
-| `autotest.enabled` | bool | `true` | 编辑后是否后台自动跑测试 |
-| `autotest.command` | str | `""` | **显式配置的测试命令**（如 `pytest -q`）。留空 = 不自动执行任何命令，只在诊断里给建议 |
-| `autotest.allow_detected_command` | bool | `false` | 是否允许自动执行 `hermes verify --detect-only` 探测出的命令 |
-| `autotest.fast_command` | str | `""` | 相关测试优先（如 `pytest -q {{paths}}`，`{{paths}}` 替换为本轮改动文件） |
-| `autotest.executor` | str（`subprocess` / `terminal_tool`） | `subprocess` | `subprocess`=插件自起子进程（只跑显式命令）；`terminal_tool`=经 `ctx.dispatch_tool("terminal")` 走宿主审批/凭据/脱敏管线（M0 实测可行性） |
-| `autotest.timeout_seconds` | int | `120` | 单次后台测试超时（杀进程组，记 `fail/timeout`） |
-| `autotest.debounce_seconds` | int | `2` | 连续编辑防抖，合并为一次测试 |
-| `autotest.pre_verify_wait_seconds` | int | `3` | `pre_verify` 等正在跑的测试的最长时间（≤ 3 s，超时即走 `running` 分支） |
-| `autotest.max_repair_rounds` | int | `2` | 允许「失败 → 修复 → 再验证」的最大轮数（同时受 `agent.max_verify_nudges`（默认 3）与 `attempt` 约束） |
-| `docs_contract.enabled` | bool | `true` | 规则集里的文档契约是否启用 |
-| `advisor.enabled` | bool | `true` | 配置体检（诊断里列出建议项与可复制命令） |
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `workflow.enabled` | `true` | 是否注入纪律 |
+| `workflow.level` | `remind` | `remind`/`strict`/`off` |
+| `autotest.enabled` | `true` | 收尾是否跑同步验证 |
+| `autotest.commands` | `{}` | **按项目** `project_id → ["pytest","-q"]`；未列出不执行 |
+| `autotest.timeout_seconds` | `20` | 同步验证超时（受钩子超时约束） |
+| `autotest.max_repair_rounds` | `2` | 修复后复验次数上限 |
+| `advisor.enabled` | `true` | 配置体检 |
 
-## 7. 模块设计
+其余（`executor`、`allow_detected_command`、`fast_command`、`debounce`、`docs_contract` 等）v0.2 再按实测开放。
 
-### 7.1 纪律注入（workflow.py）
+## 9. 验收（在 v1.0 基础上新增）
 
-- `ctx.register_system_prompt_section("hermes-code-agent", render_fn)`：新会话写入系统提示（不破 prompt cache）。渲染函数会收到会话信息映射（`session_id`/`conversation_id`/`cwd`/`profile_name`/`platform`），可在此时做首次激活判定。
-- `pre_llm_call`：每轮重查激活状态并注入简短上下文（`{"context": ...}`，注入本轮 user message，cache 安全）。用途：① 纪律一行；② 回灌「上一轮改动后自动测试失败 / 仍在运行」的报告（第二通道）。
-- 系统提示段**每会话冻结**，压缩后不重算 → 项目归属/目录变化由 `pre_llm_call` 每轮动态判定兜底（已知限制，写入 §7.5）。
-- 文本单一来源：都来自 `skill/SKILL.md`。
+- [ ] 两个会话同项目同时编辑：测试结果不串（同步方案下天然隔离，需测试钉住）。
+- [ ] 测试期间外部修改文件（绕过工具）：指纹不一致 → `stale`，不标通过。
+- [ ] 插件不宣称沙箱隔离（README 明示边界）。
+- [ ] 子代理编辑：按 §5 的继承规则验证（无 `project_id` 即不激活）。
+- [ ] 验证结果异步产生时用户可见（v0.1 同步方案下不适用；v0.2 若引入后台必须有 `post_message` 通知）。
+- [ ] 运行中卸载：无遗留后台任务、子进程与回调副作用。
+- [ ] 命令为 argv、不经 shell（注入用例：文件名含 `; rm -rf` 等不执行）。
+- [ ] 兼容性矩阵：当前运行 v1.0.5；最低/最高支持版本经 CI 验证后写死 `requires_hermes`；不支持版本明确拒绝或降级。
 
-### 7.2 auto-test（autotest.py）
+其余验收沿用 v1.0（激活、纪律三档、`attempt` 从 0 起算、状态语义、脱敏截断、环境变量过滤、故障注入、LRU/TTL、卸载验收、钩子耗时）。
 
-**信任模型（安全）**
+## 10. 里程碑（调整依赖关系）
 
-- 只执行用户**显式配置**的 `autotest.command`；自动探测命令默认只展示为建议（除非 `allow_detected_command=true`）。「项目有测试命令」≠「用户允许插件自动执行」。
-- 子进程用**最小环境变量白名单**（`PATH`、`HOME`、`LANG`、`TMPDIR`、`VIRTUAL_ENV`/`PYTHONPATH` 等必要项），剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET`。
-- 只在 `terminal.backend=local` 时用 `subprocess` 模式（`hermes config get terminal.backend`，缓存）；否则 `not_run`（宿主机与 docker/ssh 后端环境不一致，结果不可信）。
-- 可选 `executor=terminal_tool`：走宿主工具管线（审批/凭据/脱敏），M0 确认可行后启用。
-- README 写明威胁模型：插件只跑用户配置的命令、只读访问本地数据库、不写全局配置、不删除测试框架的缓存文件。
+- **M0 契约核实 + 价值对照（只读）**：15 项假设逐条验证（清单见 `DESIGN-DRAFT.md` §8）；**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。
+- **M1 基础工作流**（含规则集与任务生命周期，**可独立发布**）：激活、AGENTS.md/规则集注入、`/plan` 纪律、任务状态文件、体检、双诊断入口。
+- **M2 验证执行器**（**可独立发布**）：按项目配置的命令、argv 解析与校验、同步执行、超时杀进程组、快照/指纹、状态机、脱敏输出与诊断。
+- **M3 自动纠错闭环**：`pre_verify` 回灌、修复后复验、轮数控制、`stale` 识别、收尾消息。
+- **M4 协作与发布**：多代理规范、文档契约、卸载与 Windows、CI/发布、性能与 Token 评估。
+- **M5 长期能力（预留，不做）**：repo-map、任务断点恢复、多代理协调、独立代码审查、项目知识积累、变更影响分析。
 
-**改动记账与代际**
+v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级而非 `block`，TTL + `/code-agent unlock`）、围栏检查（纯内存 O(1)）、收尾审查子代理（改动超阈值才触发）、后台测试/异步结果通知、`transform_tool_result` 贴 lint 诊断（最后做）。
+不做：沙箱后端、`/ship` 闭环、auto-review 代理、任何写全局配置或改核心的项。
 
-- 权威改动集合来自 `pre_verify` 的 `changed_paths`（Hermes 自己记的 `_turn_file_mutation_paths`）。`post_tool_call` 只用来**提前调度**（看到 `write_file`/`patch` 成功即置脏），不自己维护改动路径。
-- `post_tool_call` 的 payload 实测含 `session_id`/`conversation_id`/`turn_id`/`task_id`（`tools/calls.py` 的 `CallIds.hook_kwargs()`）；`pre_verify` 只带 `session_id` → 用 `post_tool_call` 建 `session_id → conversation_id` 映射；内部状态键用 `(profile_name, project_id, conversation_id, turn_id)`，压缩换 `session_id` 后仍能续上。
-- **代际与指纹**：每项目单调递增 `generation`，每次改动 +1；测试任务启动时记 `started_generation` 与代码指纹 `hash(project_id, resolved_cmd, sorted[(path, mtime_ns, size, 小文件内容摘要)])`。测试完成时 `generation` 已变 → 结果标 `stale` 丢弃；`pre_verify` 只有代际与指纹一致才采信。
-- 模型自己用 `terminal` 跑测试命令时：**取消**正在跑的后台任务；按工具结果里的**退出码**记账（不靠文本判断）——退出码 0 → `pass`，非 0 → `fail` 并刷新缓存；`--help`/`--version`/`--list` 不算测试；只认「有效测试命令 + 退出码 0 + 前后代际一致」。
-- 敏感路径（`.env`、`*.pem`、`*.key`、`id_rsa*`、凭据目录）不进入摘要/状态文本，只保留文件名。
-- 基线：每会话首次运行结果存为基线；之后只回灌**新增**的失败（基线已有的不报，或摘要注明「改动前已存在」）。
+## 11. 效果评估（先于 M2 做，带数字门槛）
 
-**后台测试任务**（进程内每项目单飞 + 防抖；跨进程不保证）
-
-- `subprocess` 在项目目录运行测试命令（**不经过 `terminal` 工具**）；`start_new_session=True`（POSIX）/ `creationflags=CREATE_NEW_PROCESS_GROUP`（Windows）；超时杀进程组。
-- monorepo：`changed_paths` 落在哪个子项目（最近的 `pyproject.toml`/`package.json`/`go.mod` 等）就在哪个目录跑。
-- 环境：沿用 Hermes 进程的 `PATH`/venv，避免 pyenv/uv/nvm 下假失败。
-- 状态：`pass` / `fail`（子类型 `non_zero` / `timeout` / `spawn_error`，回灌提示按子类型区分：启动失败先查环境，别盲改业务代码）/ `running` / `stale` / `not_run`（未配置/未允许、非 local 后端、插件自身出错——后者只记日志）。**异常绝不算通过。**
-- 摘要脱敏（`redact_sensitive_text` 若可用，否则常见模式：`token/secret/password/key=`、`Bearer …`、URL 内凭据）并截断（头 10 行 + 尾 30 行，≤4000 字符且 ≤ 输出字节上限）。
-- 内存有界：所有缓存 TTL + LRU（如 256/64 条）。
-- 生命周期：`ctx.on_unload()` 取消计时器、终止子进程组、清空缓存。
-
-**两条回灌通道**
-
-1. `pre_verify(session_id, coding, attempt, changed_paths, …)`（快路径、纯内存）：
-   - 未激活 / 关闭 / `coding=false` / 本轮无改动 / `attempt >= max_repair_rounds` / 已有通过记录 → `None`；
-   - 命中 `fail` → `{"action":"continue","message":"自动测试未通过：…摘要…修好后重跑测试再结束。"}`；
-   - 仍在跑 → 最多等 `pre_verify_wait_seconds`（默认 3 s）；仍未完成且还有修复轮次 → `{"action":"continue","message":"自动测试仍在运行，先别结束，稍后确认结果。"}`，否则 `None`；
-   - `not_run` / `stale` → `None`（`not_run` 时在消息里注明「未执行自动测试」，不假装测过）。
-   - `attempt` 从 0 起算（`turn_stop_gates.py` 里 `_pre_verify_nudges` 初值 0）。
-2. 失败发生在收尾之后时：置「待告知」，下一次 `pre_llm_call` 注入 `{"context": "上次改动后自动测试未通过：…"}`（`pre_llm_call` 每轮一次，落在下一轮）。`transform_tool_result` 能否把提示贴进同轮下一个工具结果，作为 M0 验证项。
-
-备注：`pre_verify` 不带 turn/tool-call 身份字段，同一回调跨会话复用同一 worker 槽（最多 3 个遗留 worker 后被跳过）；多个插件注册 `pre_verify` 时先到先得（取第一个非空返回）→ 回调要短、消息要短、被覆盖也无害。
-
-### 7.3 配置体检与诊断（advisor.py / cli.py）
-
-- 两个入口：
-  - `hermes code-agent status`（终端 CLI）：插件加载、配置、版本、环境、建议命令。
-  - `/code-agent status`（会话内斜杠命令，`ctx.register_command`，能拿到 `session_id`）：当前会话是否激活、命中项目、主目录、开关值、`resolved_cmd`、`cwd`、`PATH`/venv 探测、最近一次测试状态与失败子类型。
-- 进程内观测指标（内存）：`last_activation_ms`、`last_pre_llm_ms`、`last_pre_verify_ms`、`worker_state`（idle/debouncing/running/stale_skipped）、`last_error_code`。
-- 体检项（只读，给「当前值 → 建议值 → 用户可复制的命令」，**不代改**）：`checkpoints.enabled`、审批/工具授权策略、自动压缩相关开关、`agent.max_verify_nudges`、auto-lint 是否开启。
-- 全局 checkpoints 的读取：`ctx.get_config()` 只读插件命名空间，不能读全局 → 用 `hermes config get checkpoints.enabled` 或只读解析当前 Profile 的 `config.yaml`（缓存）。激活项目首次进入且为 `false` 时 `ctx.post_message` 提示一次（每会话一次），文案：「检测到当前 Profile 的全局 checkpoints 配置未启用，请确认当前会话是否需要开启」（全局配置 ≠ 会话级 `--checkpoints` 的生效状态）。
-
-### 7.4 捆绑技能（skill/SKILL.md）
-
-规则集（重建的核心资产）：防呆围栏、小错误审计、测试流程、目录架构与设计文档标准化、文档更新契约、用 `/plan`、用 `delegate_task` 探索隔离。由 `ctx.register_skill` 注册；系统提示段、每轮提醒都引用同一份内容。
-
-`pre_tool_call` 在 v0.1 **不注册**（超时 fail-closed，误伤全局）；v0.1 的约束全部是「提示 + 收尾验证」级。
-
-### 7.5 已知限制
-
-- 系统提示段会话内冻结（压缩后不重算），动态激活靠 `pre_llm_call` 每轮判定。
-- `delegate_task` 子会话若无 `project_id` 则不激活（fail-closed），子代理编辑不被本插件记账（M0 确认归属策略）。
-- 单飞只保证**进程内**；多个 Hermes 进程同时操作同一项目时不互斥。
-- 后台测试与模型继续编辑/自己跑测试共用工作树；只做「模型跑测试即取消后台任务」这一层防护，不做工作树锁。
-- 运行中禁用插件时已注册 hook 不一定立即解除（官方说明）。
-- Windows 需单独分支（进程组、信号）。
-
-## 8. 验收标准
-
-功能：
-- [ ] 非项目会话 / 无主目录的会话：所有 hook 零动作（测试断言）。
-- [ ] 激活会话：系统提示含纪律段；`workflow.level` 三档行为有测试。
-- [ ] 编辑代码后收尾触发一次测试；失败产生一次 continue；`attempt` 从 0 起算、达上限不再触发（差一错误测试）。
-- [ ] 代际测试：测试运行期间再次改文件 → 旧结果标 `stale` 不被采信。
-- [ ] 修复闭环：失败 → continue → 修复后再次 `pre_verify` 能确认通过（`max_repair_rounds=2`）。
-- [ ] 同一文件连续改两次 / 改了 `autotest.command` → 旧结果不命中（缓存键含 `project_id` + `resolved_cmd` + 指纹）。
-- [ ] `autotest.command` 为空时不执行任何探测命令，只在诊断里显示建议。
-- [ ] `fast_command` 的 `{{paths}}` 替换正确；超长输出截断；含特殊字符的命令健壮。
-- [ ] 状态语义：测试进程非零退出/超时/起不来 → `fail`（带子类型）并回灌；无命令/非 local 后端/插件自身异常 → `not_run`，不提示、只记日志。
-- [ ] 人工跑测试：退出码 0 → `pass`，非 0 → `fail` 并刷新缓存，`--help`/`--version` 不误判。
-- [ ] 子进程环境变量过滤（无 `*_API_KEY`/`*_TOKEN`）；敏感文件不出现在摘要/状态文本。
-- [ ] 插件异常故障注入：强制回调抛错，回合正常完成。
-- [ ] 同项目多会话并发隔离；内存 LRU/TTL 上限。
-- [ ] 捆绑技能注册成功，内容与系统提示段同源。
-- [ ] 两个诊断入口输出字段齐全（含体检建议与可复制命令、`resolved_cmd`/`cwd`/`PATH`、观测指标）。
-- [ ] checkpoints 关闭时只提示一次、不写配置。
-
-硬约束：
-- [ ] 静态扫描：除白名单外无 Hermes import；无 `hermes config set`；无写 `config.yaml`；无 `ctx.state`/`plugin_data_dir()`；`sqlite3.connect` 必须 `mode=ro`。
-- [ ] `hermes plugins doctor` / `hermes plugins validate` 通过。
-- [ ] 卸载验收：插件不产生自己的持久状态、不创建插件专属项目配置文件；`ctx.on_unload()` / 卸载时取消计时器、终止后台任务与子进程；`hermes plugins remove` 后 Hermes 配置无改动、`plugin-data/` 下无本插件目录；测试框架自身缓存（`.pytest_cache`、`__pycache__`、`.hermes/environment.json`）允许存在且不得删除。
-- [ ] 钩子耗时：无后台任务在跑时 `pre_verify` < 1 s；有任务在跑时 ≤ `pre_verify_wait_seconds`（默认 3 s）。
-
-## 9. 里程碑与路线图
-
-- **M0 契约核实（只读，1～2 天）**：把 §10 表里的假设逐条验证，产出一页「假设验证表」；未通过项按退路改计划，再进入 M1。
-- **M1 基础框架**：`activation` + 系统提示段/纪律注入 + 两个诊断入口（含体检）。可独立验收/发布。
-- **M2 自动测试执行器**：命令解析、授权、后台任务、超时/进程回收、输出限制与脱敏、状态机、`ctx.on_unload`。可单独灰度。
-- **M3 自动纠错闭环**：代际/指纹、`pre_verify` 回灌、修复后再验证、修复轮数上限。命中率不达标则只发布 M1 + M3 的纪律部分。
-- **M4 规则、文档与发布**：捆绑技能、`AGENTS.md` 协作、文档维护契约、完整卸载测试、`doctor`/`validate`、README/发布。
-
-**v0.2 候选（均不改核心）**：Plan 锁（`pre_tool_call` 返回 `approve` 级而非 `block`，配 TTL 与 `/code-agent unlock`）；围栏检查（纯内存 O(1)：先读后写、受保护路径、破坏性 git；禁止自动 `git reset --hard`）；收尾审查子代理（改动文件数或 diff 超阈值才建议 `delegate_task` 审查）；`transform_tool_result` 贴 lint 诊断（**最后做**：容易撑爆上下文，先 A/B 实测）。
-**v0.3+ 候选**：repo-map（符号图，ctags/AST + 缓存 + 相关性裁剪）。
-**不做**：沙箱后端（属用户配置）、`/ship` 交付闭环、auto-review 代理、任何写 Hermes 配置或改核心的项。
-
-## 10. M0 契约核实清单
-
-| # | 假设 | 验证方式 | 不成立时的退路 |
-|---|---|---|---|
-| 1 | `pre_verify` 的 `attempt` 从 0 起算，payload 含 `changed_paths`/`coding` | 读 `turn_stop_gates.py` + 打日志实跑 | 调整轮数语义 |
-| 2 | `post_tool_call` 含 `session_id`/`conversation_id`/`turn_id` | 实跑打日志 | 用 `on_tool_start` 或自建映射 |
-| 3 | 收尾时后台测试能跑完（等待窗口命中率） | 2～3 个真实项目实测 | 依赖第二通道；不达标砍 auto-test |
-| 4 | `pre_llm_call` 每轮只触发一次 | 实跑打日志 | 第二通道改 `transform_tool_result` |
-| 5 | `open_persistence_reader` 可取到会话行与 `project_id` | 实跑 | 退回只读 sqlite 读 `state.db`（耦合变为两个文件） |
-| 6 | `projects.db` 结构（`archived`、`primary_path`）与 `PRAGMA` 探测可用 | 实跑 | 调整列探测 |
-| 7 | `hermes verify --detect-only --json` 无副作用 | 实跑对比目录 | 自己读 manifest 探测（不写） |
-| 8 | `register_system_prompt_section` 渲染函数收到的字段与求值时机 | 读源码 + 实跑 | 明确限制，只靠 `pre_llm_call` |
-| 9 | `delegate_task` 子会话是否有 `project_id` | 实跑查库 | 明确不激活子会话 |
-| 10 | `terminal.backend` 可用 `hermes config get` 读取 | 实跑 | 只读解析 `config.yaml`（记录为耦合） |
-| 11 | `ctx.post_message` 可用及渲染/去重表现 | 实跑 | 改 `pre_llm_call` 注入提示 |
-| 12 | `ctx.dispatch_tool("terminal")` 从 hook 线程调用是否走审批、能否拿到退出码 | 实跑 | 只用 `subprocess` 模式 |
-| 13 | `ctx.on_unload()` 在 remove/disable 时是否触发、hook 是否立即解除 | 实跑 | 回调用卸载标志位自我保护 |
-| 14 | `plugin_api.json` 与 `config_schema` 校验规则（扁平键 `a.b` 是否被接受） | 读源码 + `hermes plugins validate` | 调整键名写法 |
-| 15 | 安装/卸载基线：`hermes plugins install` → `doctor`/`validate` → `remove` 后的残留清单 | 实跑 | 更新 §8 验收口径 |
-
-## 11. 效果评估
-
-- 自建 10～20 个小型编码任务（含故意引入的回归），对比装与不装插件：一次通过率、平均轮数、token 消耗、误报回灌率。
-- 运行指标：回灌命中率（收尾时测试已完成并失败的比例）、回灌后修复成功率、`not_run` 占比。这是决定默认值（`workflow.level`、`autotest.enabled`）与是否保留 auto-test 的依据。
+- 4 组对照 + 10～20 个小型编码任务（含故意引入的回归），**每任务重复多次**以区分噪声。
+- 指标：任务成功率、回归引入率、验证可信率（标 pass 的是否真有效）、**人工干预次数**、Token 消耗、误报回灌率。
+- 硬规则：不得以显著 Token/轮数增长换表面自动化；任一核心指标不达标 → 只发布体检 + 规则集。
 
 ## 12. 风险与规避
 
-- **Hermes 插件接口/内部漂移**：只用白名单 + 零其他 import；CI 跑 `hermes plugins doctor` / `hermes plugins validate`；读库/取接口全部 try/except 降级 no-op。上一版同名插件就死于内部 API 漂移。
-- **hook 超时**：`pre_verify`/`post_tool_call` 等有界钩子默认 30 s fail-open、超时 worker 被丢弃；`pre_tool_call` 超时 fail-closed 会阻断全部工具 → 钩子里不做 I/O，测试在后台子进程跑。
-- **`pre_verify` 尾延迟**：等待窗口默认 3 s（可配），超时即走 `running` 分支。
-- **自动执行项目命令**：显式配置才跑、最小环境变量、只 local 后端、可切 `terminal_tool` 走宿主审批。
-- **等待窗口失配**：两条回灌通道 + 命中率指标；不达标就砍掉 auto-test。
-- **自动测试噪声**：Hermes 曾把 `verify_on_stop` 默认关掉（噪声 > 信号）→ 默认只跑一次、只看新增失败、摘要截断、防抖 + 单飞、可整项关闭。
-- **多个 `pre_verify` 插件竞争**：先到先得，消息可能被覆盖；短消息，可被覆盖不致命。
-- **卸载残留**：不写 `ctx.state`/`plugin_data_dir()`；`on_unload` 回收子进程。
-- **基线失败**：首跑基线，只回灌新增失败。
-- **并发**：模型自己跑测试即取消后台任务；不做工作树锁；单飞仅进程内。
-- **数据层只读耦合**：`projects.db` 列/版本探测；变化 → 不激活；不影响 Hermes 正常运行。
-- **测试环境误判**：沿用 `PATH`/venv；诊断暴露 `resolved_cmd`/`cwd`/`PATH`；`spawn_error` 提示先查环境。
+接口漂移（白名单 + 零其他 import + CI 校验 + 降级 no-op；上一版同名插件就死于内部 API 漂移）；钩子超时（`pre_verify` 有界 30 s fail-open，同步验证硬超时 20 s 并受 `pre_tool_call` 教训——钩子里不做异常 I/O）；自动执行项目命令的安全边界（§6 安全模型，README 明示非沙箱）；指纹读取与钩子预算（只 stat 小文件）；激活缓存陈旧（主动失效）；卸载残留（不写 `plugin_data`、`on_unload` 回收）；多 `pre_verify` 插件先到先得（短消息、可被覆盖）；噪声（Hermes 曾因噪声默认关掉 `verify_on_stop`）。
 
 ## 13. 工程与 CI
 
-- 仓库根即插件目录（`plugin.yaml` + `__init__.py` + 模块），`tests/`、`docs/` 不参与加载。
-- 测试用 `pytest`，全部用 `tmp_path` 构造隔离的 `HERMES_HOME` 与假项目目录，不碰真实用户库与全局配置。
-- 契约测试（静态 AST 门禁，防回退）：扫描插件源码——除 `plugin_api.json` 白名单外禁止 Hermes import；禁止 `ctx.set_config`、`ctx.state`、`plugin_data_dir()`；禁止写 `config.yaml`；`sqlite3.connect` 必须带 `mode=ro`。
-- 单元测试分模块：`test_activation.py`（无项目/归档/目录不存在/仅 cwd 不激活/schema 漂移 fail-closed）、`test_autotest.py`（状态语义、超时杀进程组、防抖单飞、脱敏截断、代际与缓存键、`pre_verify` 快路径与轮数上限）、`test_workflow.py`（三档行为、单行提醒）、`test_cli.py`（两个诊断入口字段）。
-- CI（GitHub Actions）：`pytest`；能拿到目标版本 Hermes 的 `plugin_api.json` 时注入做白名单校验；可选 `hermes plugins validate` 冒烟（安装到临时 `HERMES_HOME` 后 validate，未装 hermes 时跳过）。
+仓库根即插件目录；`plugin.yaml` 用 manifest v2（`manifest_version: 2`、`api_version: 1`、`requires_hermes`、扁平 `config_schema`、`config_keys: [checkpoints, agent.max_verify_nudges]`，无 `entry` 字段）。`pytest` 全部用 `tmp_path` 隔离 `HERMES_HOME`；静态 AST 契约测试（禁止非白名单 Hermes import、`ctx.set_config`、`ctx.state`、`plugin_data_dir()`、写 `config.yaml`；`sqlite3.connect` 必须 `mode=ro`）；CI 跑 `pytest` + 有 `plugin_api.json` 时做白名单校验 + 可选 `hermes plugins validate` 冒烟。
