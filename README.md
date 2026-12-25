@@ -2,13 +2,13 @@
 
 一个为 Hermes Agent 做的**软件工程工作流增强层**（纯插件）：把 Hermes 已有的编程能力（`/plan`、auto-lint、`hermes verify`、AGENTS.md 分层注入、checkpoints、`delegate_task`）串成默认工作流。以 Claude Code 等领先开源编程客户端的规矩为蓝本。
 
-**硬约束**：不改 Hermes 核心；只用公开插件接口；可装可卸、不写 Hermes 全局配置与 `plugin-data`；安全优先于自动化、验证必须有证据、插件不能成为新负担。
+**硬约束**：不改 Hermes 核心；只用公开插件接口（另有一项**待批准的只读例外 E-1**：只读 Hermes 的项目绑定数据以判定会话归属，见 PLAN §2/§2.1）；卸载后插件运行组件零残留、不写 Hermes 全局配置与 `plugin-data`；安全优先于自动化、验证必须有证据、插件不能成为新负担。
 
 ## 文档
 
-- [`docs/PLAN.md`](docs/PLAN.md) — 开发计划 v1.1（调研阶段）：定位、约束、决策、里程碑、验收口径。
+- [`docs/PLAN.md`](docs/PLAN.md) — 开发计划 v1.5（调研阶段）：定位、约束、决策、里程碑、验收口径。
 - [`docs/DESIGN-DRAFT.md`](docs/DESIGN-DRAFT.md) — 设计草稿（M0 后定稿）：模块细节、M0 契约核实清单。
 
 ## 状态
 
-调研阶段：计划已吸收多轮外部评审，并按 **Hermes v1.1.1** 复核（见 PLAN §14；计划 v1.4）；**尚未编码**。下一步是 M0 契约核实与价值对照（见 PLAN §10 / DESIGN-DRAFT §9）。
+调研阶段：计划已吸收多轮外部评审，并按 **Hermes v1.1.1** 复核（见 PLAN §14；计划 v1.5）；**尚未编码**。下一步是 M0 契约核实与价值对照（见 PLAN §10 / DESIGN-DRAFT §9）。

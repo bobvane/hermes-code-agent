@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.4）
+# hermes-code-agent 开发计划（v1.5）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -27,14 +27,22 @@
 | 层 | 内容 | 规则 |
 |---|---|---|
 | (a) 公开插件接口 | **v1.1.1 新增官方 Python 插件 SDK `hermes_sdk`（beta，v1.1.0+；含 `pre_verify`/`pre_llm_call`/`system_prompt_section`/`command`/`cli_command`/`skill`/`settings`/`host_settings`/`tools.call`）——v0.1 优先用 SDK**，旧 `register(ctx)` API 作退路。hook：`pre_llm_call` / `pre_verify`（`post_tool_call`、`pre_tool_call`、`transform_tool_result` 等留待需要时）；`ctx.get_config`；`ctx.post_message`；`ctx.session_cwd()`；`ctx.register_skill`；`ctx.register_cli_command`；`ctx.register_command`（会话内斜杠命令）；`ctx.register_system_prompt_section`；`ctx.on_unload`；`ctx.dispatch_tool` | 只用这些 |
-| (b) **例外 E-1：只读项目绑定数据** | `persistence_assembly.open_persistence_reader`（在 `plugin_api.json` 白名单内，但属持久化内部接口、非稳定公开 API）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（非公开 API 的数据层耦合）；`hermes config get <key>` 或只读解析 `config.yaml` | **需用户批准的显式例外**：Hermes 公开插件 API（含 v1.1.1 的 SDK）**没有**「会话→项目」接口；不用它无法实现生效铁律。约束：① 全部集中在唯一适配模块 `project_binding.py`；② 只读、失败即未激活；③ 列/版本探测 + 版本兼容契约测试；④ 版本变化只导致「不激活」、不影响 Hermes；⑤ 将来有公开项目 API 就切回 |
+| (b) **例外 E-1：只读项目绑定数据（状态：待用户批准）** | `persistence_assembly.open_persistence_reader`（在 `plugin_api.json` 白名单内，但属持久化内部接口、非稳定公开 API）读会话行；`sqlite3` 只读打开 `$HERMES_HOME/projects.db`（非公开 API 的数据层耦合）；`hermes config get <key>` 或只读解析 `config.yaml` | **显式例外，尚未批准**（见 §2.1 审批记录）：Hermes 公开插件 API（含 v1.1.1 的 SDK）**没有**「会话→项目」接口；不用它无法实现生效铁律。约束：① 全部集中在唯一适配模块 `project_binding.py`；② 只读、失败即未激活；③ 列/版本探测 + 版本兼容契约测试；④ 版本变化只导致「不激活」、不影响 Hermes；⑤ 将来有公开项目 API 就切回 |
 | (c) 禁止 | 任何其他 Hermes 内部模块 import；写 Hermes 全局配置/源码；用 `ctx.state` / `plugin_data_dir()` 存状态 | 永不 |
 
-关于例外 E-1 的态度（免得误解成兼容性承诺）：它**不是**公开 API，而是「只读、可失效、不影响宿主」的显式例外；兼容性承诺只覆盖公开 API，E-1 的失败模式是「不激活」而非报错。
+### 2.1 例外审批记录（硬约束的变更必须留痕）
+
+| 编号 | 内容 | 状态 | 批准人 / 日期 | 若被否决的退路 |
+|---|---|---|---|---|
+| E-1 | 只读 `persistence_assembly.open_persistence_reader` + 只读 `projects.db`（集中在 `project_binding.py`）以取「会话→项目」 | **待批准**（未批准前不得写入实现；M0 可以只读方式验证其可行性） | — | 无公开 API 可替代；只能改为按 `cwd` 判项目，但那会推翻生效铁律 → 需另行决策 |
+
+说明：E-1 **不是**公开 API，而是「只读、可失效、不影响宿主」的显式例外；兼容性承诺只覆盖公开 API，E-1 的失败模式是「不激活」而非报错。白名单允许 import ≠ 官方长期兼容承诺。
 
 工程纪律：**除白名单外零 import**（CI 用 `plugin_api.json` 静态校验）；**不写 Hermes 全局配置**；**fail-closed**（任何判定/读取失败 → 未激活或 `not_run`，不抛错、不影响回合）；**钩子里不做慢 I/O**（`pre_tool_call` 超时 fail-closed，v0.1 不注册）；**资源可回收**（`ctx.on_unload()` 终止子进程、清缓存）。
 
-## 3. 状态边界（解决「零持久状态 vs 项目状态」的冲突）
+## 3. 状态边界与「卸载零残留」的定义
+
+**卸载保证的口径（定死）**：「零残留」= **插件运行组件零残留**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。
 
 | 类别 | 位置 | 规则 |
 |---|---|---|
@@ -59,7 +67,7 @@
 
 - 永不改成按 `cwd`/git 根目录自动激活（破坏生效铁律）。
 - **项目稳定标识（测试命令配置的键）**：`project_id` 是 Hermes 数据库内的标识，删项目重加/换 `$HERMES_HOME`/换机器可能变。`autotest.commands` 的键按顺序匹配：**`project_id` → 项目 `slug` → 主目录绝对路径**（`primary_path`），首个命中为准；诊断里显示命中哪个键并警告「用 id 写的键在项目重建后可能失效」。M0 验证 `project_id`/`slug` 的生成与重建后是否稳定。
-- **本机 v1.0.5 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived`、`primary_path`。
+- **本机 v1.1.1 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived`、`primary_path`（表结构相对 v1.0.5 未变，只新增了 `project_agents` 等 4 张表）。
 - 路径 `resolve()` 后必须是目录；列缺失/版本变化 → 不激活；`PRAGMA table_info`/`user_version` 探测 + CI schema 契约测试。
 - 缓存：按 `session_id` 内存缓存，**短 TTL + 主动失效**（每次 `pre_llm_call` 复核项目是否仍存在/未归档/目录仍在；任何一项变了立刻失效），不只靠 TTL。
 - **子代理项目身份**：`delegate_task` 子会话若没有 `project_id` 则不激活（fail-closed）；只有核实过的继承关系才继承项目身份，**不凭相同 `cwd` 推断**（M0 验证子会话归属字段）。
@@ -71,22 +79,22 @@
 - 在 `pre_verify`（收尾闸门）里直接跑该项目**用户显式配置的快速测试**，硬超时显著小于钩子超时（默认 **20 s**，可配，上限留余量）。
 - 退出码 0 → 放行；非 0 → `continue` 回灌摘要，模型修复后再验证（`max_repair_rounds`，默认 2，同时受宿主 `max_verify_nudges`=3 约束）。
 - 超时 → 回灌「测试超时，请你自己用 `terminal` 跑完整测试并修复」（顺带走宿主审批）。
-- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：`project_id → argv 列表`，未列出的项目不执行）。
+- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：键可为 `project_id` / `slug` / 主目录绝对路径 → argv 列表，按 id→slug→路径首个命中；未列出的项目不执行）。
 - **删除 v0.1 的**：基线机制（会吞掉首次编辑引入的失败；改为报告全部失败，并提示模型判断是否与本次改动有关）、`fast_command`（占位符注入风险 + `pytest <源文件>` 收集不到测试会以退出码 5 误判失败）、后台防抖/单飞/代际、`post_tool_call` 记账（`pre_verify` 的 `changed_paths` 已足够）、人工测试记账（只跑一个用例/`| tail`/`|| true` 都会造成假通过；只信插件自己子进程的退出码）。
 - 状态拆分：**执行状态**（queued/running/completed）与**验证结果**（pass/fail/timeout/stale/not_run）分开；`running` 不许当通过；`not_run` 明确标记未验证，不假装测过。
 - **轮数语义（写清楚）**：`max_repair_rounds = N` 表示「最多 N 次修复机会」→ 自动验证最多发生 N+1 次：初始验证（`attempt=0`）→ 失败回灌（`attempt` 变 1）→ 修复后第 1 次复验（`attempt=1`）→ … → 修复后第 N 次复验（`attempt=N`）；`attempt > N` 时不再验证。宿主 `agent.max_verify_nudges`（默认 3）是另一个天花板。
-- **指纹为准（并写清边界）**：`pass` 的承诺只有两条——「测试命令退出码 0」+「被监控文件集合（`changed_paths` + 测试配置清单）前后指纹一致」；**不承诺整个工作区无其它外部修改**（监控集合外的变化不在此列）。TOCTOU：指纹是尽力而为的完整性校验，**不是安全沙箱**（不防恶意并发替换）。M0 核实 `changed_paths` 真实覆盖（是否含删除、未跟踪、目录级变更）。测试前记快照、测试后重算；不一致 → `stale`。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`），越界/穿越（`../`）/读不到 → 整次验证 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
-- **同步验证在钩子里的耗时**：`timeout_seconds` 默认 20 是待 M0 实测后的暂定值（受 `plugins.hook_callback_timeout` 默认 30 s 与多插件先到先得影响）；M0 必做压力测试：正常完成 / 超时 / 测试再起多个子进程时超时能否全部回收 / 两会话同时验证互不阻塞不串结果 / 卸载无残留；Windows 进程组终止单独验证。实测后写死默认值。
-- **资源边界（硬约束）**：执行时间 = `timeout_seconds` 且 ≤ 钩子预算余量；stdout/stderr **有界采集**（裸文本上限 256 KB：头尾缓冲、中间丢弃并标截断；到上限后继续排空管道防子进程阻塞；采集失败不影响超时回收；**绝不把完整输出存进内存**）；指纹读取 ≤ 8 MB；**并发**：进程内全局最多 2 个验证子进程、同一项目同一时刻 1 个（超限本次 `not_run`，原因 `busy`）；子进程可追踪、超时必回收；内存摘要 ≤ 4 KB。
+- **指纹为准（并写清边界）**：`pass` 的承诺只有两条——「测试命令退出码 0」+「被监控文件集合（`changed_paths` + 测试配置清单）前后指纹一致」；**不承诺整个工作区无其它外部修改**（监控集合外的变化不在此列）。TOCTOU：指纹是尽力而为的完整性校验，**不是安全沙箱**（不防恶意并发替换）。M0 核实 `changed_paths` 真实覆盖（是否含删除、未跟踪、目录级变更）。测试前记快照、测试后重算；不一致 → `stale`。组成：`changed_paths` + 项目根测试配置清单（`pyproject.toml`/`package.json`/`pytest.ini`/`tox.ini`/`setup.cfg`/`go.mod`/`Cargo.toml`）。**路径安全**：每个路径先 `resolve()`（解析符号链接）并断言位于项目根内部（`relative_to`，Windows 用 `normcase`）；越界/穿越（`../`）/指向项目外的符号链接 → 拒绝并 `not_run`。**正常删除**：`changed_paths` 里的文件不存在时记为「absent」状态（不是错误、不降级）；**读取失败**（权限等非不存在错误）才 `not_run`。**完整性**：改动文件一律做内容 SHA-256（不只看时间戳/大小，防止改回原大小或还原时间戳误判一致）；总读取预算默认 8 MB，超预算 → `not_run`（绝不因此算 `pass`）。指纹只做本地文件 stat/读，不做网络与数据库 I/O。
+- **同步验证在钩子里的耗时**：`timeout_seconds` 默认 20 是待 M0 实测后的暂定值（受 `plugins.hook_callback_timeout` 默认 30 s 与多插件先到先得影响）；M0 必做压力测试：正常完成 / 超时 / 测试再起多个子进程时超时能否全部回收 / 正常退出后是否残留同组后台进程（有则清理并在状态里标注）/ 两会话同时验证互不阻塞不串结果 / 卸载无残留。**进程回收的能力边界**：POSIX 杀整个进程组 + 正常退出后再扫一次组内残留；**自行 `setsid()` 逃出新会话的子进程无法追踪**（不做 cgroup 级保证，文档写明）。Windows 不在此列（v0.1 不支持）。实测后写死默认值。
+- **资源边界（硬约束）**：**整个 `pre_verify` 回调有总预算**（`deadline = min(timeout_seconds, hook_timeout − 5 s)`，默认钩子 30 s → 总预算 ≤ 25 s；其中指纹每次 ≤ 2 s、进程回收/输出线程 join ≤ 2 s、测试命令用剩余时间）；stdout/stderr **有界采集**（裸文本上限 256 KB：头尾缓冲、中间丢弃并标截断；到上限后继续排空管道防子进程阻塞；采集失败不影响超时回收；**绝不把完整输出存进内存**）；指纹读取 ≤ 8 MB、`changed_paths` 最多 200 条、单条路径 ≤ 4096 字符；**并发**：进程内全局最多 2 个验证子进程、同一项目同一时刻 1 个（超限本次 `not_run`，原因 `busy`）；子进程可追踪、超时必回收；内存摘要 ≤ 4 KB。
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
-- **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏；`stale`/`not_run` 可正常结束回合，但诊断与收尾说明必须标「未验证」。
+- **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
 - **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**，最小环境变量白名单（剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET`），但**这不是沙箱**——挡不住读 `HOME` 凭据、写项目外文件、访问网络；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
 - 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
 ## 7. 其余模块
 
 - **纪律注入**：`register_system_prompt_section`（新会话冻结，渲染函数可用会话信息判定激活）+ `pre_llm_call` 每轮动态复核激活并注入一行提醒（压缩后靠它兜底）。
-- **AGENTS.md（不重造，明确分工）**：Hermes 原生已把项目上下文文件注入系统提示——v1.1.1 源码 `agent/prompt_builder.py`（与 v1.0.5 相同）：AGENTS.md 按「git 根 → cwd」目录链加载（每目录 `AGENTS.override.md` > `AGENTS.md` > `agents.md` 首个非空）、再 CLAUDE.md（cwd）、`.cursorrules`；20k 字符上限（超长头尾截断）；写 AGENTS.md 是受保护路径需用户批准；`hermes --ignore-rules` 可整体关闭。**插件不重复实现**：① 插件自带规则集走 `register_skill`；② 插件系统提示段只加「规则集 + 项目 AGENTS.md 位置」指引；③ 因链到 cwd 为止，若会话 cwd 不在项目根内（例如 `/root`），项目根的 AGENTS.md 可能没被加载 → 提示模型去读 `<primary_path>/AGENTS.md`。M0 核实：注入时机、与插件系统提示段的先后、子代理是否继承、cwd 与项目根不一致时的实际行为（`hermes --in DIR` 等）。
+- **AGENTS.md（不重造，明确分工）**：Hermes 原生已把项目上下文文件注入系统提示——v1.1.1 源码 `agent/prompt_builder.py`（与 v1.0.5 行为一致）：AGENTS.md 按「git 根 → cwd」目录链加载（每目录 `AGENTS.override.md` > `AGENTS.md` > `agents.md` 首个非空）、再 CLAUDE.md（cwd）、`.cursorrules`；20k 字符上限（超长头尾截断）；写 AGENTS.md 是受保护路径需用户批准；`hermes --ignore-rules` 可整体关闭。**插件不重复实现**：① 插件自带规则集走 `register_skill`；② 插件系统提示段只加「规则集 + 项目 AGENTS.md 位置」指引；③ 因链到 cwd 为止，若会话 cwd 不在项目根内（例如 `/root`），项目根的 AGENTS.md 可能没被加载 → 提示模型去读 `<primary_path>/AGENTS.md`。M0 核实：注入时机、与插件系统提示段的先后、子代理是否继承、cwd 与项目根不一致时的实际行为（`hermes --in DIR` 等）。
 - **任务生命周期**：规则集要求模型在关键节点维护 `.hermes/code-agent/`（当前任务/决策/验证记录）——保长任务、压缩恢复、断点续做；**这是「模型按规则遵守」，不是插件保证的能力**，插件只提示路径、不代写；验收要求「新任务建立记录 / 决策写入 / 验证后更新 / 模拟压缩后仅凭文件恢复」，测不稳就不把它宣传成已实现的能力。
 - **配置体检 + 双诊断入口**：`hermes code-agent status`（插件/配置/版本/环境）与会话内 `/code-agent status`（激活状态、项目、目录、开关、最近验证结果与失败类型）；体检只读列建议项（checkpoints、审批策略、自动压缩、`max_verify_nudges`、auto-lint）+ 可复制命令，**不代改**。全局 checkpoints 读取用 `hermes config get` 或只读解析 `config.yaml`（`ctx.get_config` 只读插件自己的命名空间），提示文案为「当前 Profile 的全局配置未启用」。
 - **多代理协作（规则层，不做调度器）**：角色（Explorer 只读 / Implementer / Reviewer / Tester）、文件所有权（同一文件串行；不同文件可并行；Git 操作由主代理统一执行）、只读探索可并行；**子代理可负责独立任务，但最终项目状态、测试验证与 Git 操作必须由主代理统一确认**（子代理无 `project_id` 时不激活；主代理须自己复验子代理的改动）；写进规则集与验收。
@@ -120,13 +128,16 @@
 - [ ] 指纹完整性：改动文件改回相同大小（或还原时间戳）但内容不同 → 指纹不一致（`stale`/重跑），不误判一致；超读取预算 → `not_run`。
 - [ ] 轮数语义测试：`max_repair_rounds=2` 时验证最多发生 3 次（初始 + 2 次修复后），第 4 次（`attempt>2`）不再触发。
 - [ ] 任务状态规则有效性（场景测试）：新任务建立记录、决策写入 `decisions.md`、验证后更新 `verification.md`、模拟压缩后仅凭文件恢复任务；测不稳则该能力不作为已实现宣传。
-- [ ] 同步验证压力测试（M0 产出）：超时后多子进程全部回收、两会话并发互不串、卸载无残留；Windows 进程组终止。
+- [ ] 同步验证压力测试（M0 产出）：超时后多子进程全部回收、正常退出后同组残留进程被清理、两会话并发互不串、卸载无残留。
+- [ ] Windows：v0.1 只验收「正确返回 `platform_unsupported`、不启动任何测试子进程」；Job Object 进程树管理是 M4 的事，不是 v0.1 准入条件。
+- [ ] 删除文件：`changed_paths` 含已删除文件 → 指纹记为 absent、正常继续（不降级 `not_run`）；权限错误 → `not_run`；越界/符号链接逃逸 → 拒绝。
+- [ ] `stale`/`not_run` 当轮可见：当前会话收到一条「未验证」提示（或 M0 确认的退路），且 `/code-agent status` 显示原因。
 
 其余验收沿用 v1.0（激活、纪律三档、`attempt` 从 0 起算、状态语义、脱敏截断、环境变量过滤、故障注入、LRU/TTL、卸载验收、钩子耗时）。
 
 ## 10. 里程碑（调整依赖关系）
 
-- **M0 契约核实 + 价值对照（只读）**：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。
+- **M0 契约核实 + 价值对照**（**对真实环境只读**：不碰用户的真实 Profile/配置/仓库；需要安装、卸载、并发、钩子实跑的实验一律在**隔离的临时 `HERMES_HOME` + 临时 Profile + 临时测试项目**里做，测完删除临时目录）：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。
 - **M1 基础工作流**（含规则集与任务生命周期，**可独立发布**）：激活、捆绑技能 `skill/SKILL.md`（规则集）+ 系统提示段/每轮提醒（`AGENTS.md` 走原生注入，不重造）、`/plan` 纪律、任务状态文件约定、体检、双诊断入口。
 - **M2 验证执行器**（**可独立发布**）：按项目配置的命令、argv 解析与校验、同步执行、超时杀进程组、快照/指纹、状态机、脱敏输出与诊断。
 - **M3 自动纠错闭环**：`pre_verify` 回灌、修复后复验、轮数控制、`stale` 识别、收尾消息。
@@ -139,12 +150,12 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 ## 11. 效果评估（先于 M2 做，带数字门槛）
 
 - 实验设计：4 组对照（原版 / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型）+ 10～20 个小型编码任务（含故意引入的回归）；**固定模型、Harness 版本、环境与 Token 预算**；同一任务**配对比较**、每组重复 ≥3 次、**随机化执行顺序**。
-- 指标：任务成功率、回归引入率、验证可信率、**人工干预次数**、Token 消耗、误报回灌率、收尾中位延迟。
+- 指标：任务成功率、回归引入率、验证可信率、**人工干预次数**、Token 消耗、误报回灌率、收尾中位延迟。**统计口径**：除注明外均按「任务」计（每组重复取平均，同时报告最差值）；这是**工程准入实验**，不是统计显著性证明（10～20 任务 × ≥3 次只够判方向）。
 - **Go / No-Go 数字门槛**（对照「原版」；不满足即不发布 auto-test，只发体检 + 规则集）：
-  - 任务成功率：绝对提升 ≥ 10 个百分点，或已达 ≥ 90%；回归引入率不得高于原版。
+  - 任务成功率（按任务计、对重复取平均）：**不得低于原版**（非劣效），且满足「绝对提升 ≥ 10 个百分点」或「原版已 ≥ 90% 且新版 ≥ 原版」；回归引入率不得高于原版。
   - 验证可信率：标 `pass` 的结果 **100%** 可复现为真通过（出现一条假通过即不达标）。
   - 人工干预次数：不得增加。
-  - Token：每任务平均增幅 ≤ 20%，且不得有 > 50% 的任务明显变慢。
+  - Token：每任务平均增幅 ≤ 20%；**明显变慢的定义**：某任务平均耗时或 Token 相对原版增加 > 30%，这类任务占比 ≤ 50%。
   - 延迟：收尾中位延迟 ≤ +5 s；硬上限受钩子预算约束。
   - 误报回灌率（测试通过却标失败/超时）：≤ 5%。
 
