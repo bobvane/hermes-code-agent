@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.10）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.10。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.11）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.11。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -150,7 +150,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 
 - `Popen`/`exec` 失败（可执行文件不存在、权限、cwd 无效等）是预期的 `fail(spawn_error)`，不是内部异常；`run_argv` 捕获后正常返回结果，钩子按 `continue` 回灌。
 - 输出采集线程异常只记日志，继续排空管道与执行超时/回收；若因此无法得到可信退出码或摘要，最终状态降级为 `not_run(internal_error)`，不得判 `pass`。
-- `safe_reap(handle)` 内部包住 `reap_group()` 并读取 `RunHandle`（**不读 `res`**，因为 `res` 可能尚未赋值）：自身失败或超过 2 s **不得外抛**，只返回 `Reap(incomplete=True, error=...)` 并记诊断——**不会落到最外层变成 `internal_error`**；映射保持：spawn_error → `fail(spawn_error, cleanup_incomplete=True)`；超时 → `timeout(cleanup_incomplete=True)`；正常退出 → `not_run(cleanup_incomplete)`（绝不 `pass`）。
+- `safe_reap(handle)` 内部包住 `reap_group()` 并读取 `RunHandle`（**不读 `res`**，因为 `res` 可能尚未赋值）。**终止语义写死**：`handle.pid is None`（没启动过）→ `Reap(incomplete=False)`；`handle.pid` 存在时——**无论子进程此时是已退出、仍在运行，还是 `run_argv` 中途抛错**——一律**主动终止整个进程组**：先 `os.killpg(pgid, SIGKILL)`（已退出的成员由内核忽略），再用 `waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)` 窗口扫描同组残留并再 `killpg`，最后 `waitpid` 回收 leader；**不允许只「等待/回收已退出进程」而留下仍在运行的测试进程**。总预算 ≤2 s（到点仍未确认 → `incomplete=True`）。自身失败或超时**不得外抛**，只返回 `Reap(incomplete=True, error=...)` 并记诊断——**不会落到最外层变成 `internal_error`**；映射保持：spawn_error → `fail(spawn_error, cleanup_incomplete=True)`；timeout → `timeout(cleanup_incomplete=True)`；正常退出 → `not_run(cleanup_incomplete)`（绝不 `pass`）；`cleanup_incomplete=True` 时临时目录一律不删并登记重试。
 - `safe_finish_tmp()` 内部包住 `finish_run_tmp()`，正常路径与最外层异常兜底路径都只走它：`rmtree`/登记抛错只记 `tmp_cleanup_failed` 并（若目录仍在）登记待清理，**绝不外抛、绝不把已有的 `pass` 改成 `not_run(internal_error)`**。
 - `fingerprint()` 两次调用各自的异常/超时/不可用都归 `not_run(fingerprint_unavailable)`；`post_message`/`ctx.session.post` 异常只记日志，走 PLAN §6 退路（当轮 `continue` 让模型注明未验证；再不行只在诊断可见，绝不抛出）。
 - 整个钩子最外层 `except Exception` 捕获所有漏网异常，且**处理器内每步各自 `try/except`**：`log_exception()`、`safe_cleanup()`（尽力回收进程/线程/临时 HOME）、`not_run_and_notify()` 每一步再抛都只吞掉并继续下一步，最坏只 `return None`，**绝不向 Hermes 冒泡**。异常分类、**处理器自身故障**与注入测试列为 M0 #33。
@@ -264,11 +264,12 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 | 41 | 尾 30 行为真正最后 30 行（100 MB 日志下头部 10 行 + 滚动尾 30 行 + 内存不超 256 KB） | 实跑 + 内存观测 | 缩小行数/字节上限 |
 | 42 | M2 全函数异常边界：`now()`/`resolve_command()`/`acquire_slot()`/`fingerprint`/`Popen`/`reap_group`/`rmtree` 抛错 → 一律返回 `Outcome`（不抛给调用方）；`Popen` 启动失败（pid 未赋值）时不得调用 `reap_group`，仍返回 `fail(spawn_error)` | 故障注入单测 | 修边界后再实现 M2 |
 | 43 | 临时目录删除失败（回收完整但 rmtree 失败）→ 仍登记待清理列表，下次验证/卸载重试 | 单测（权限/占用模拟） | 改为目录内文件逐个删或交系统临时目录并写明 |
-| 44 | `run_argv()` 在返回结果前抛错（模拟）：`Popen` 已启动的子进程仍被 `safe_reap(handle)` 回收、临时目录登记、结果为 `not_run(internal_error)`；`res` 未赋值不引发 `UnboundLocalError`；兜底路径同样用 `safe_finish_tmp()` | 故障注入单测 | 修边界后再实现 M2 |
+| 44 | **异常真正逃出 `run_argv()`**（monkeypatch 让它 `raise`，`res` 保持 `None`——不是返回 `internal_error` 结果）：`finally` 仍执行、不触发 `UnboundLocalError`、结果为 `not_run(internal_error)`、临时目录登记、兜底路径走同一 `safe_finish_tmp()`；另测「`run_argv` 正常返回 `internal_error` 结果」这一分支作对照，两条路径都要覆盖 | 故障注入单测（两条分支分别断言） | 修边界后再实现 M2 |
+| 45 | **异常时子进程仍在运行的终止语义**：`Popen` 成功后让 `run_argv` 抛错（测试进程故意 `sleep 60` 且再起一个子进程）→ `safe_reap` 必须**主动 SIGKILL 整个进程组**（不是只等已退出进程），2 s 内确认无同组存活进程、无后台孤儿；临时目录不删并登记重试；总耗时 ≤2 s | 故障注入 + 进程表检查（`ps`/`/proc`） | 缩短场景或明确降级并在文档标注 |
 
-**M0 完成判定（分类口径，新增）**：**44 项**逐项在报告里标四类之一，不允许「有退路但没结论」；**同一项同时落入 A 与 C 时，以 A 优先判定**（A 失败 → 暂停项目、不进 M1；A 通过后该项不再触发 C 结论，C 只由其余 C 项决定是否砍掉 auto-test）：
+**M0 完成判定（分类口径，新增）**：**45 项**逐项在报告里标四类之一，不允许「有退路但没结论」；**同一项同时落入 A 与 C 时，以 A 优先判定**（A 失败 → 暂停项目、不进 M1；A 通过后该项不再触发 C 结论，C 只由其余 C 项决定是否砍掉 auto-test）：
 - **A 准入必须**（失败 → 停下重审计划，不进 M1）：#1 #2 #12 #13 #32；
-- **B 可降级**（按写明退路继续）：SDK 相关 #20 #23 #27、`host_settings` #5、`post_message` #28、备份读取 E-1b #3、子代理 #11 #21、异常/清理细节 #33 #34 #39 #40、**#42（同时是 M2 发布的硬前置：不通过不得发布 M2，但不阻断 M1）**、**#43（不通过按 PLAN §6 写明降级）**、**#44（同 #42，同为 M2 发布硬前置）**；
+- **B 可降级**（按写明退路继续）：SDK 相关 #20 #23 #27、`host_settings` #5、`post_message` #28、备份读取 E-1b #3、子代理 #11 #21、异常/清理细节 #33 #34 #39 #40、**#42（同时是 M2 发布的硬前置：不通过不得发布 M2，但不阻断 M1）**、**#43（不通过按 PLAN §6 写明降级）**、**#44、#45（同 #42，同为 M2 发布硬前置）**；
 - **C 决定产品范围**（**仅在 A 判定通过后生效**；失败 → 按 PLAN §11 只发布体检+规则集，不发布 auto-test）：同步阻塞安全 #1/#18、项目绑定 #3/#4、输出与判定 #19/#25/#36/#38；
 - **D 仅信息**（记录事实，不阻断）：#8 #10 #14 #17 #24 #31 #37 等。
 退出 M0 的条件：A 类全部「已验证」；A 通过后 C 类全部「已验证」或明确决定砍掉 auto-test；B 类每项写明采用哪条退路；报告附 file:line 或实跑证据。**A 与 C 的重叠项（如 #1）按 A 优先**：A 失败即为暂停项目，而不是「砍掉 auto-test 继续开发 M1」。
@@ -283,3 +284,5 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 > 修订（v1.9）：`safe_reap()` / `safe_finish_tmp()` 各自消化异常（reap 失败 → `cleanup_incomplete` 且不覆盖 spawn_error/timeout；rmtree 失败只记 `tmp_cleanup_failed`、不改 `pass`）；M0 计数统一为 43 项，#42/#43 明确归 B 类（#42 兼 M2 发布硬前置）。
 
 > 修订（v1.10）：`run_argv` 只通过 `RunHandle` 暴露 `pid/pgid`（Popen 成功即写入），`res=None` 初始化的 `finally` 用 `safe_reap(handle)` + `safe_finish_tmp(tmp, reap)`，返回前抛错也能回收并落 `not_run(internal_error)`；外层兜底改用同一 `safe_finish_tmp()`；M0 44 项。
+
+> 修订（v1.11）：`safe_reap(handle)` 写死终止语义（子进程仍在运行也必须主动 `killpg(SIGKILL)` 整组 + 扫描残留 + 回收，≤2 s，不得只等已退出进程）；M0 #44 明确验证「异常逃出 `run_argv`、`res is None`」分支（与返回 `internal_error` 分支分别断言）；新增 #45 验证异常时子进程仍在运行的整组终止与无残留；M0 45 项。

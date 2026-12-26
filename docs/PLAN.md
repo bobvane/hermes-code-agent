@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.10）
+# hermes-code-agent 开发计划（v1.11）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -91,7 +91,7 @@
 - **滚动尾缓冲（有界）**：头部缓冲（前 10 行，≤64 KB，写满即停）与尾部环形缓冲（`deque` 始终保留**最近 30 行**、≤64 KB、单行先截 8 KB）合计在 256 KB 预算内；超限时中间输出**继续读出丢弃**，但滚动尾持续更新，所以摘要里的「尾 30 行」是程序**真正的最后 30 行**（未超限时输出全部）。
 - **临时目录生命周期（HOME/TMPDIR）**：每次验证 `tempfile.mkdtemp(prefix="hermes-code-agent-")`，内含 `home/`、`tmp/`，仅经 env 传给本次子进程。`finish_run_tmp`：**回收完整** → `shutil.rmtree`；**回收不完整** → 本次**不删**；**只要目录仍存在（回收不完整，或回收完整但 rmtree 失败）就登记到进程内「待清理临时目录」**。之后每次验证结束与 `on_cleanup`/`on_unload` 重试删除（先确认该路径下无本插件登记的子进程）。删除/登记失败只记 `tmp_cleanup_failed` 诊断，**不把 `pass` 改成 `fail`**。登记列表随进程退出丢失（极端崩溃残留交给系统临时目录；文档写明 best-effort）。
 - **判定优先级 = 实现顺序**：`fail(spawn_error) > timeout > not_run(fingerprint_unavailable，仅当 snap2 不可用且无更高优先级原因) > stale > fail(non_zero) > not_run(cleanup_incomplete) > pass`；**算完 snap2 不可用时不得提前返回**（否则会盖掉 spawn_error / timeout）。
-- **异常处理器自身不得再抛**：最外层 `except` 内 `log_exception()`、`safe_cleanup()`、`not_run_and_notify()` 各自再包 `try/except`，最坏只 `return None`。**M2 的 `execute_verification()` 异常边界覆盖整个函数**（含 `now()`、`resolve_command()`、`acquire_slot()` 与 `finally` 里的 `release_slot()`）；`Popen` 启动失败时 `pid` 未赋值 → **不得调用 `reap_group`**，仍返回 `fail(spawn_error)`。**`reap_group`/`finish_run_tmp` 的异常各自在内部消化**（`safe_reap(handle)` → `Reap(incomplete=True)`，不覆盖 timeout/spawn_error；`safe_finish_tmp()` → 只记 `tmp_cleanup_failed`，不改 `pass`），不得落到最外层变成 `internal_error`。**`RunHandle`** 在 `Popen` 成功瞬间写入 `pid/pgid`（不依赖 `run_argv` 返回值）；`run_argv` 在返回前抛错时 `res is None`，照常 `safe_reap(handle)` + `safe_finish_tmp()` 并返回 `not_run(internal_error)`；所有兜底路径统一走 `safe_finish_tmp()`。
+- **异常处理器自身不得再抛**：最外层 `except` 内 `log_exception()`、`safe_cleanup()`、`not_run_and_notify()` 各自再包 `try/except`，最坏只 `return None`。**M2 的 `execute_verification()` 异常边界覆盖整个函数**（含 `now()`、`resolve_command()`、`acquire_slot()` 与 `finally` 里的 `release_slot()`）；`Popen` 启动失败时 `pid` 未赋值 → **不得调用 `reap_group`**，仍返回 `fail(spawn_error)`。**`reap_group`/`finish_run_tmp` 的异常各自在内部消化**（`safe_reap(handle)` → `Reap(incomplete=True)`，不覆盖 timeout/spawn_error；`safe_finish_tmp()` → 只记 `tmp_cleanup_failed`，不改 `pass`），不得落到最外层变成 `internal_error`。**`safe_reap(handle)` 的终止语义**：只要 `pid` 存在——**不管子进程已退出、仍在运行，还是 `run_argv` 中途抛错**——都必须主动 `killpg(SIGKILL)` 整个进程组 + 扫描同组残留（`waitid(WNOWAIT)` 窗口）+ 回收 leader，≤2 s；**不允许只等待/回收已退出进程而留下仍在运行的测试进程**；清理不完整时临时目录不删并登记重试。**`RunHandle`** 在 `Popen` 成功瞬间写入 `pid/pgid`（不依赖 `run_argv` 返回值）；`run_argv` 在返回前抛错时 `res is None`，照常 `safe_reap(handle)` + `safe_finish_tmp()` 并返回 `not_run(internal_error)`；所有兜底路径统一走 `safe_finish_tmp()`。
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
 - **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**状态区分**：`skipped/not_applicable`（未激活、autotest 关闭、非 coding、`attempt > max_repair_rounds`、未配置命令 `no_command`）只记诊断、不当作未验证；`not_run` 只用于「本应验证但无法执行/结果不可信」：`busy`、`platform_unsupported`、`backend_unsupported`、`fingerprint_unavailable`、`config_invalid`、`internal_error`、`cleanup_incomplete`。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
 - **异常边界**：整个 `pre_verify` 外层捕获所有 `Exception`（`Popen`、输出采集线程、`reap_group`、`fingerprint`、`post_message` 等任何未预期异常），不得冒泡影响 Hermes 回合或对话；`Popen` 启动失败归 `fail(spawn_error)`，执行器内部异常归 `not_run(internal_error)` 并按状态表尝试当轮可见提示；清理失败/超时记 `cleanup_incomplete` 且不抛异常；所有分类与注入测试见 DESIGN-DRAFT §4 与 M0 清单 #33。
@@ -155,7 +155,7 @@
 
 ## 10. 里程碑（调整依赖关系）
 
-- **M0 契约核实 + 价值对照**（**对真实环境只读**：不碰用户的真实 Profile/配置/仓库；需要安装、卸载、并发、钩子实跑的实验一律在**隔离的临时 `HERMES_HOME` + 临时 Profile + 临时测试项目**里做，测完删除临时目录）：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**异常边界注入与 POSIX 进程组生命周期（含 PGID 复用竞态）**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。**M0 退出判定**见 DESIGN-DRAFT §9：44 项逐项标 A/B/C/D，**同一项同时在 A 与 C 时 A 优先**（A 失败即暂停项目、不进 M1；A 通过后 C 只由其余 C 项决定是否砍掉 auto-test）。
+- **M0 契约核实 + 价值对照**（**对真实环境只读**：不碰用户的真实 Profile/配置/仓库；需要安装、卸载、并发、钩子实跑的实验一律在**隔离的临时 `HERMES_HOME` + 临时 Profile + 临时测试项目**里做，测完删除临时目录）：逐条验证 `DESIGN-DRAFT.md` §9 的清单（含 v1.1.1 新增项：SDK 覆盖度、`in_delegated_child`、子代理身份）；重点先核对 **AGENTS.md 原生注入**（链、时机、子代理继承、cwd≠项目根）、**`pre_verify` 同步阻塞压力测试**、**异常边界注入与 POSIX 进程组生命周期（含 PGID 复用竞态）**、**`project_id`/`slug` 稳定性**、**子代理身份**；产出核实报告（每项标：已验证 / 未验证 / 不成立 / 存在风险 + file:line 证据）。**先做 4 组对照**：原版 Hermes / 开 `verify_on_stop` / 只在 `AGENTS.md` 写验证规则 / 最简同步原型。若前三种已够好 → 只发布体检 + 规则集。**M0 退出判定**见 DESIGN-DRAFT §9：45 项逐项标 A/B/C/D，**同一项同时在 A 与 C 时 A 优先**（A 失败即暂停项目、不进 M1；A 通过后 C 只由其余 C 项决定是否砍掉 auto-test）。
 - **M1 基础工作流**（含规则集与任务生命周期，**可独立发布**）：激活、捆绑技能 `skill/SKILL.md`（规则集）+ 系统提示段/每轮提醒（`AGENTS.md` 走原生注入，不重造）、`/plan` 纪律、任务状态文件约定、体检、双诊断入口。
 - **M2 验证执行器**（**可独立发布**）：纯产出层 `execute_verification(...) -> Outcome`——按项目配置的命令（含高优先级无效配置拒绝）、argv 解析与校验、同步执行、异常边界、超时/进程组清理与 PGID 生命周期、存在性快照/指纹、滚动尾有界输出与脱敏、可信状态机（`pass`/`fail`/`timeout`/`stale`/`not_run` 与 `skipped`）、临时目录生命周期、诊断；**不注册 `pre_verify`、不返回 `continue`、不发任何通知、不重试**；独立验证入口是只读诊断命令 `hermes code-agent test --dry`（或同口径 CLI，M0 后定名）。
 - **M3 自动纠错闭环**（策略层 `closer`）：**唯一**注册 `pre_verify`、把 M2 的 `Outcome` 映射成指令的地方——`fail`/`timeout` → `continue` 回灌；模型修复后复验；`max_repair_rounds`/宿主 nudge 轮数控制；`stale`/`not_run` 的当轮可见提示（`post_message` → 退路 `continue` → 只诊断）与收尾消息；M2 的判定/清理/状态验收不依赖 M3。
@@ -224,7 +224,7 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - **P1 异常处理器二次故障**：`log_exception`/`safe_cleanup`/`not_run_and_notify` 各自 `try/except`，最坏只 `return None`；列入验收与 M0。
 - **P1 判定优先级与顺序不一致**：伪代码改为「算完 snap2 不可用不提前返回」，按 `spawn_error > timeout > not_run(fingerprint_unavailable) > stale > non_zero > cleanup_incomplete > pass` 判定；验收加注入用例。
 - **P1 E-1 备用方案审批范围**：新增独立行 **E-1b**（只读 sqlite `state.db` 会话行，待批准）；M0 #3 注明「仅技术可行性、不得视为已授权」，退路写在 M0 不等于批准。
-- **P2 M0 清单完成判定**：37→41 项（v1.8/v1.9/v1.10 再补 #42 #43 #44，**现 44 项**）；新增四类判定口径 **A 准入必须 / B 可降级 / C 决定产品范围 / D 仅信息**，以及 M0 退出条件（A 全过；C 全过或明确砍掉 auto-test；B 每项写明退路；附源码或实跑证据）。
+- **P2 M0 清单完成判定**：37→41 项（v1.8–v1.11 再补 #42–#45，**现 45 项**）；新增四类判定口径 **A 准入必须 / B 可降级 / C 决定产品范围 / D 仅信息**，以及 M0 退出条件（A 全过；C 全过或明确砍掉 auto-test；B 每项写明退路；附源码或实跑证据）。
 
 
 ## 17. v1.8 评审修订记录
@@ -247,5 +247,13 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 
 - **`run_argv()` 返回前异常的清理路径**：新增 `RunHandle`（`Popen` 成功即写 `pid/pgid`，不依赖返回值）；伪代码 `res = None` 初始化，`finally` 用 `safe_reap(handle)` + `safe_finish_tmp(tmp, reap)`——`run_argv` 在返回前抛错也能回收已启动的子进程、登记临时目录，并返回 `not_run(internal_error)`；`res is None` 不再触发 `UnboundLocalError`。
 - **兜底路径统一**：最外层 `except` 的临时目录清理从直接 `try: finish_run_tmp(...)` 改为同一 `safe_finish_tmp(tmp, Reap(incomplete=True, error="aborted"))`，消除两套语义。
-- **M0 清单 43 → 44 项**：新增 #44（`run_argv` 预返回抛错的注入测试），归 B 类且与 #42 同为 **M2 发布硬前置**；设计草稿完成判定计数与归类同步。
+- **M0 清单 43 → 44 项**：新增 #44（`run_argv` 预返回抛错的注入测试），归 B 类且与 #42 同为 **M2 发布硬前置**；设计草稿完成判定计数与归类同步。（v1.11 再补 #45，**现 45 项**）
 - 版本号同步 v1.10（PLAN / 设计草稿 / README）。
+
+
+## 20. v1.11 评审修订记录
+
+- **P1 `safe_reap(handle)` 终止语义写死**：`pid` 存在时不论子进程状态（已退出 / 仍在运行 / `run_argv` 中途抛错）一律**主动 `killpg(SIGKILL)` 整组 + `waitid(WNOWAIT)` 窗口扫残留 + `waitpid` 回收 leader**，总预算 ≤2 s；**不允许只等待/回收已退出进程而留下仍在运行的测试进程**；`cleanup_incomplete` 时临时目录不删并登记重试。PLAN §6 同步。
+- **P2 #44 区分两条异常路径**：#44 明确验证「异常真正逃出 `run_argv()`（`res is None`，monkeypatch 让它 raise）」，另以「返回 `internal_error` 结果」分支作对照，两条分别断言。
+- **新增 M0 #45**：异常时子进程仍在运行（测试 `sleep 60` 再起子进程）→ 必须整组 SIGKILL、≤2 s、无同组存活与后台孤儿、临时目录不删并登记；归 B 类，与 #42/#44 同为 **M2 发布硬前置**。M0 清单 45 项，设计草稿完成判定计数与归类同步。
+- 版本号同步 v1.11（PLAN / 设计草稿 / README）。
