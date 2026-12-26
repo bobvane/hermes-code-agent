@@ -1,12 +1,12 @@
 # M0 阶段报告 03 —— #12 `config_schema` 离线校验规则
 
 - 日期：2026-12-25（CST）
-- 授权：仅 #12（#13、E-1/E-1b、M1、实现代码未授权）；venv runner + 临时 HERMES_HOME（`<T>/home`）+ 临时探针插件 `m0-cfg`（`plugin.yaml` + 记录 `ctx.get_config` 的 `register`），无实现代码。
+- 授权：仅 #12（#13、E-1/E-1b、M1、实现代码未授权）；venv runner + 临时 HERMES_HOME（`<TEST_HOME>`）+ 临时探针插件 `m0-cfg`（`plugin.yaml` + 记录 `ctx.get_config` 的 `register`），无实现代码。
 - 同批还补齐了 v1.19 的 F-05 设计缺口（见仓库 `docs/PLAN.md` §28、`docs/DESIGN-DRAFT.md`），不影响本项结论。
 
 ## R-14 环境
 
-- runner：已提交 venv `/vol1/hermes/installs/2eae3202f9315954/environments/980048d9a6a540f482c60e7e1b8b1e4f/venv/bin/python -I` + `runpy` 调 `hermes_cli.main`；`HERMES_HOME=<T>/home`。
+- runner：已提交 venv `<HERMES_VENV>/bin/python -I` + `runpy` 调 `hermes_cli.main`；`HERMES_HOME=<TEST_HOME>`。
 - 探针：`m0-cfg`（`config_schema` 多种写法；`register(ctx)` 把 `ctx.get_config(...)` 结果写文件后 `return None`）。`hermes plugins validate <T>/plug`（离线，无进程启动）。
 
 ## R-15 合法/非法 `config_schema` 清单校验（`plugins validate`）
@@ -56,7 +56,7 @@ Hermes v1.1.1 实际行为（源码）：
 
 ## R-18 清理与真实环境复核
 
-- 删除 `<T>`；真实 `config.yaml` sha256 `6dc080e4…`、`.env` sha256 `a21f5227…`、`projects.db` mtime 1798170315、`gateway.pid` mtime 1798177777、`gateway.sock` mtime 1798177782、`plugins/` 与 `plugin-data/` 列表均与基线一致；gateway 17835 存活。
+- 删除 `<T>`；真实 `config.yaml` sha256 `<HASH>`、`.env` sha256 `<HASH>`、`projects.db` mtime <TS>、`<HERMES_HOME>` 下 gateway 状态文件 mtime <TS>、socket 文件 mtime <TS>、`plugins/` 与 `plugin-data/` 列表均与基线一致；gateway <PID> 存活。
 - 未读取 `projects.db`/`state.db` 内容；未写实现代码；未改 Hermes 核心。
 
 ## 结论与待评审

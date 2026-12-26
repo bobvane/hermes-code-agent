@@ -1,0 +1,13 @@
+name: hermes-code-agent
+version: 0.1.0
+description: "Lightweight software-engineering workflow plugin: bundled workflow skill and per-project system prompt reminder."
+requires_hermes: ">=1.1.1"
+config_schema:
+  project_roots:
+    type: list
+    default: []
+    description: Absolute project root directories where the workflow reminder is enabled (subdirectories included).
+  workflow_enabled:
+    type: bool
+    default: true
+    description: Whether to inject the workflow reminder for sessions whose cwd is inside project_roots.

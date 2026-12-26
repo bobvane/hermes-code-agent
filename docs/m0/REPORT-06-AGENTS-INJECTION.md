@@ -49,7 +49,7 @@
 
 ## R-27 隔离实测（真实 Hermes 函数，无模型调用）
 
-环境：临时目录 `/vol1/hermes/cache/scratch/m0-s6-nhhxdicy`（已删），临时 `HERMES_HOME=<T>/home`；python 用已提交的 venv（`-I`）；脚本直接调用真实 `build_context_files_prompt`、`discover_context_files`、`_build_child_system_prompt`、`resolve_context_cwd`、`apply_in_dir`。测试树（`<T>/proj` 为 git 仓库）：
+环境：临时目录 `<HERMES_HOME>/cache/scratch/m0-s6-nhhxdicy`（已删），临时 `HERMES_HOME=<TEST_HOME>`；python 用已提交的 venv（`-I`）；脚本直接调用真实 `build_context_files_prompt`、`discover_context_files`、`_build_child_system_prompt`、`resolve_context_cwd`、`apply_in_dir`。测试树（`<T>/proj` 为 git 仓库）：
 `proj/{AGENTS.override.md=ROOT_OVERRIDE, AGENTS.md=ROOT_AGENTS, agents.md=ROOT_LOWER, CLAUDE.md=ROOT_CLAUDE, .cursorrules=ROOT_CURSOR}`、`proj/sub/{AGENTS.md=SUB_AGENTS, CLAUDE.md=SUB_CLAUDE}`、`proj/sub/deep/{AGENTS.override.md=DEEP_OVERRIDE, AGENTS.md=DEEP_AGENTS, CLAUDE.md=DEEP_CLAUDE, .cursorrules=DEEP_CURSOR}`；另有 `outside/{AGENTS.md=.CLAUDE.md}`（非 git）、`nongit/parent/{AGENTS.md}`+`parent/child/{AGENTS.md}`、`hermeproj/{.hermes.md,AGENTS.md}`、`claudeproj/{CLAUDE.md}`、`cursorproj/{.cursorrules,.cursor/rules/a.mdc}`、`emptyov/{空 AGENTS.override.md, AGENTS.md}`。
 
 | 用例（cwd） | 实际加载（marker） | 结论 |
@@ -70,7 +70,7 @@
 | `resolve_context_cwd` | TERMINAL_CWD 未设→`None`（随后 `cwd=None` 实测取进程 cwd=`proj/sub/deep` 并加载 root+sub+deep）；`TERMINAL_CWD=proj/sub`→该路径；`set_session_cwd(outside)`→outside | 优先级 会话 override > TERMINAL_CWD > 进程 cwd（ERN）已实测 |
 | `apply_in_dir` | TERMINAL_CWD 预置 `proj` → 调用后 chdir 到 `outside` 且 TERMINAL_CWD 更新为 `outside`；TERMINAL_CWD 未设 → 调用后 chdir 且 TERMINAL_CWD 仍为 None；`no_restore_cwd=True` | `--in` 改变搜索起点；未设 TERMINAL_CWD 时靠 chdir 生效 |
 
-（注：本会话 shell 环境里 `TERMINAL_CWD=/root` 已被外部设置，测试中显式 `env -u TERMINAL_CWD` 以隔离；真实 gateway 每会话 TERMINAL_CWD 由宿主按 profile/session 注入，未在真实 gateway 上验证。）
+（注：本会话 shell 环境里 `TERMINAL_CWD=<ROOT_HOME>` 已被外部设置，测试中显式 `env -u TERMINAL_CWD` 以隔离；真实 gateway 每会话 TERMINAL_CWD 由宿主按 profile/session 注入，未在真实 gateway 上验证。）
 
 ## R-28 未验证 / 不能宣称的部分（证据等级 ③）
 
@@ -101,5 +101,5 @@
 
 ## 隔离与清理
 
-- 临时目录清单：`/vol1/hermes/cache/scratch/m0-s6-nhhxdicy`（含 `proj/`、`outside/`、`nongit/`、`hermeproj/`、`claudeproj/`、`cursorproj/`、`emptyov/`、`home/`、`harness.py`、`s2.sh`）与标记文件 `…/scratch/.m0_s6_T`——**均已删除**（`rm -rf` 仅指向该确切临时目录；复查 `temp absent`）。
-- 真实环境复核：`/vol1/hermes/config.yaml` sha256 `6dc080e4…`、`.env` sha256 `a21f5227…`、`projects.db` mtime 1798170315、`gateway.pid` 1798177777、`gateway.sock` 1798177782、`plugins/`（`.install-metadata.json`、`.install-metadata.json.lock`、`google`、`hermes-mobile-app-connector`、`qqbot`、`weixin`）均与基线一致；gateway 17835 存活；Hermes 源码 `git status` 干净；未读取 `projects.db`/`state.db` 内容；未写插件实现代码；未修改 PLAN/DESIGN/README。
+- 临时目录清单：`<HERMES_HOME>/cache/scratch/m0-s6-nhhxdicy`（含 `proj/`、`outside/`、`nongit/`、`hermeproj/`、`claudeproj/`、`cursorproj/`、`emptyov/`、`home/`、`harness.py`、`s2.sh`）与标记文件 `…/scratch/.m0_s6_T`——**均已删除**（`rm -rf` 仅指向该确切临时目录；复查 `temp absent`）。
+- 真实环境复核：`<HERMES_HOME>/config.yaml` sha256 `<HASH>`、`.env` sha256 `<HASH>`、`projects.db` mtime <TS>、`<HERMES_HOME>` 下 gateway 状态文件 <TS>、socket 文件 <TS>、`plugins/`（`.install-metadata.json`、`.install-metadata.json.lock`、`google`、`hermes-mobile-app-connector`、`qqbot`、`weixin`）均与基线一致；gateway <PID> 存活；Hermes 源码 `git status` 干净；未读取 `projects.db`/`state.db` 内容；未写插件实现代码；未修改 PLAN/DESIGN/README。

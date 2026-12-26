@@ -2,7 +2,7 @@
 
 - 日期：2026-12-25（CST）
 - 依据：M0 阶段 01 评审通过（F-01 批准用 venv runner，仅限隔离实验）；本轮授权仅覆盖 **#1/#2**。
-- 隔离条件：临时 `HERMES_HOME=<T>/home`（`<T>` 在 scratch，已删除）；临时测试项目 `/var/tmp/m0proj-NwxT`（已删除）；探针插件 `m0-probe`（`plugin.yaml` + 15 行 `register(ctx)` 注册 `pre_verify` 钩子，记录 payload 到日志、按环境变量返回 `continue`/`None`/抛错/睡眠），**非实现代码**。所有命令用已批准 venv runner（`hermes_cli.main` via `runpy`，`-I`）。
+- 隔离条件：临时 `HERMES_HOME=<TEST_HOME>`（`<T>` 在 scratch，已删除）；临时测试项目 `/var<TMP>`（已删除）；探针插件 `m0-probe`（`plugin.yaml` + 15 行 `register(ctx)` 注册 `pre_verify` 钩子，记录 payload 到日志、按环境变量返回 `continue`/`None`/抛错/睡眠），**非实现代码**。所有命令用已批准 venv runner（`hermes_cli.main` via `runpy`，`-I`）。
 - 真实环境：未改；复核见 R-13。
 
 ## R-08 触发时机与门控（源码 + 真实 gate 函数）
@@ -47,7 +47,7 @@
 `events.jsonl` 实测一条（mode=continue、`_resolved_is_coding=True`）：
 ```json
 {"session_id":"sess-m0","platform":"cli","model":"m0-model","coding":true,"attempt":0,
- "final_response":"final answer","changed_paths":["/tmp/m0/proj/a.py"],
+ "final_response":"final answer","changed_paths":["<TMP>"],
  "telemetry_schema_version":"hermes.observer.v1"}
 ```
 - 字段：`session_id`、`platform`、`model`、`coding`（bool）、`attempt`（int，初值 0，每次 continue 后 +1）、`final_response`（str）、`changed_paths`（list[str]，来自 `_turn_file_mutation_paths` 排序）、**`telemetry_schema_version`（新发现，值 `hermes.observer.v1`；DOCS 未列）**。
@@ -65,9 +65,9 @@
 4. `agent.coding_context` 可设 `on`（强制 coding）/`off`（强制 general）/`auto`/`focus`（`:192-196, 266-269`）。
 
 实测：
-- cwd 在 `TMPDIR`（`/vol1/hermes/cache/scratch/m0proj`，即使 `git init`）：`coding=false`（marker 跳过 temp root）。
-- cwd 在 `/var/tmp/m0proj-NwxT`（有 `pyproject.toml`）+ `TERMINAL_CWD` 指向它：`is_coding_context_cli=true`，payload `coding=true`。
-- 只 `cd` 到项目但不设 `TERMINAL_CWD`：`resolve_runtime_mode` 的 cwd 为 `/root`（默认启动目录）→ `coding=false`。
+- cwd 在 `TMPDIR`（`<HERMES_HOME>/cache/scratch/m0proj`，即使 `git init`）：`coding=false`（marker 跳过 temp root）。
+- cwd 在 `/var<TMP>`（有 `pyproject.toml`）+ `TERMINAL_CWD` 指向它：`is_coding_context_cli=true`，payload `coding=true`。
+- 只 `cd` 到项目但不设 `TERMINAL_CWD`：`resolve_runtime_mode` 的 cwd 为 `<ROOT_HOME>`（默认启动目录）→ `coding=false`。
 
 **设计影响（提请评审）**：本插件若以 `coding=true` 作为门控，在以下真实场景会被静默跳过：
 - Hermes 会话的工作目录不是「代码工作区」（无项目标记、无代码文件的纯文档/资料仓库——**当前 hermes-code-agent 仓库在加代码前正是如此**：只有 `README.md`/`docs/`/`.git`）；
@@ -87,9 +87,9 @@
 ## R-13 环境、耗时与清理
 
 - 在临时 HERMES_HOME 下用 runner `plugins enable m0-probe`：成功，但耗时 **约 107 s**，期间输出 `Waiting for the default plugin install to finish…`；后续 `plugins list` 显示 `m0-probe enabled user`。（观测，供后续实验估计耗时。）
-- 临时 `config set plugins.hook_callback_timeout 1` 成功（写入 `<T>/home/config.yaml`）。
-- 清理：删除 `<T>` 与 `/var/tmp/m0proj-NwxT` 后核对真实环境：
-  - `config.yaml` sha256 `6dc080e4…`、`.env` sha256 `a21f5227…`、`projects.db` mtime 1798170315、`gateway.pid`/`gateway.sock` mtime、`plugins/`、`plugin-data/` 均与阶段 01 基线一致；gateway 17835 存活。
+- 临时 `config set plugins.hook_callback_timeout 1` 成功（写入 `<TEST_HOME>/config.yaml`）。
+- 清理：删除 `<T>` 与 `/var<TMP>` 后核对真实环境：
+  - `config.yaml` sha256 `<HASH>`、`.env` sha256 `<HASH>`、`projects.db` mtime <TS>、`<HERMES_HOME>` 下 gateway 状态文件 / socket 文件 mtime、`plugins/`、`plugin-data/` 均与阶段 01 基线一致；gateway <PID> 存活。
   - 未读取 `projects.db`/`state.db` 内容（未用 E-1/E-1b）；未写实现代码；未改核心。
 
 结论：**通过**。

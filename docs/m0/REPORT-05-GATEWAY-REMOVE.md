@@ -1,28 +1,28 @@
 # M0 阶段报告 05 —— #22 运行中 gateway 的 remove/--force 与 on_unload
 
 - 日期：2026-12-25（CST）
-- 授权：仅 #22（E-1/E-1b/M1/实现代码未授权）；临时 `HERMES_HOME=<T>/home`（scratch，已删除）+ 探针插件 `m0-gw`（`plugin.yaml` + `register(ctx)` 记录事件到 `M0_GW_LOG`：`ctx.on_unload` 回调 + 1 个空 `pre_verify` 钩子；非实现代码）。真实 gateway 未触碰。
-- 运行中 gateway：在临时 home 里用 runner 起 `gateway run`（后台任务，pid 2306275；socket `<T>/home/gateway.sock`；日志 `No messaging platforms enabled.`；未启用任何平台/端口，与真实 gateway 的 9120 无冲突）。插件在网关进程内注册：事件 `{"ev":"register","pid":2306275}`。
+- 授权：仅 #22（E-1/E-1b/M1/实现代码未授权）；临时 `HERMES_HOME=<TEST_HOME>`（scratch，已删除）+ 探针插件 `m0-gw`（`plugin.yaml` + `register(ctx)` 记录事件到 `M0_GW_LOG`：`ctx.on_unload` 回调 + 1 个空 `pre_verify` 钩子；非实现代码）。真实 gateway 未触碰。
+- 运行中 gateway：在临时 home 里用 runner 起 `gateway run`（后台任务，pid <PID>；socket 位于临时 home 内；日志 `No messaging platforms enabled.`；未启用任何平台/端口，与真实 gateway 无冲突）。插件在网关进程内注册：事件 `{"ev":"register","pid":<PID>}`。
 
 ## R-22 `disable` / `enable`（gateway 运行中）
 
 | 操作 | 输出（关键行） | 事件日志（M0_GW_LOG） |
 |---|---|---|
-| `plugins disable m0-gw` | `⊘ Plugin m0-gw disabled.` + `The running gateway reloaded its plugins and unloaded m0-gw; platform hooks it already wired up stay until a gateway restart` | `on_unload`（pid 2306275，网关内触发） |
-| `plugins enable m0-gw` | `✓ Plugin m0-gw enabled.` + `Gateway reloaded plugins — active in the running gateway now: hooks.` | `register`（pid 2306275，同网关进程重新注册） |
+| `plugins disable m0-gw` | `⊘ Plugin m0-gw disabled.` + `The running gateway reloaded its plugins and unloaded m0-gw; platform hooks it already wired up stay until a gateway restart` | `on_unload`（pid <PID>，网关内触发） |
+| `plugins enable m0-gw` | `✓ Plugin m0-gw enabled.` + `Gateway reloaded plugins — active in the running gateway now: hooks.` | `register`（pid <PID>，同网关进程重新注册） |
 
 结论：**disable/enable 通过控制 socket 触发网关 `reload-plugins`**（`hermes_cli/plugins_activation.py:195-226` → `gateway/control_socket.py:825-833`），`disable` 立即在网关内执行 `on_unload`。
 
 ## R-23 gateway 运行中、无 marker 时 `remove`
 
-- 命令：`plugins remove m0-gw` → **rc=0**，输出 `✗ Plugin m0-gw removed from <T>/home/plugins`。
-- 删除后检查：`plugins/m0-gw/` 消失；`.install-metadata.json` 无该条目；`config.yaml` 无 `m0-gw`；gateway 进程仍存活（`kill -0 2306275` alive）。
-- **`remove` 当时 `on_unload` 未触发**（事件日志在 remove 前后不变）；随后用控制 socket 显式 `reload-plugins`（`query_gateway_control(<T>/home,"reload-plugins",{"home":...})` → `{"reloaded": true, ...}`）才出现 `on_unload`（pid 2306275）。
+- 命令：`plugins remove m0-gw` → **rc=0**，输出 `✗ Plugin m0-gw removed from <TEST_HOME>/plugins`。
+- 删除后检查：`plugins/m0-gw/` 消失；`.install-metadata.json` 无该条目；`config.yaml` 无 `m0-gw`；gateway 进程仍存活（`kill -0 <PID>` alive）。
+- **`remove` 当时 `on_unload` 未触发**（事件日志在 remove 前后不变）；随后用控制 socket 显式 `reload-plugins`（`query_gateway_control(<TEST_HOME>,"reload-plugins",{"home":...})` → `{"reloaded": true, ...}`）才出现 `on_unload`（pid <PID>）。
 - 结论：**仅 gateway 正在运行/已加载插件并不会拒绝 remove**；remove 成功后旧模块仍驻留在网关进程，需 `reload-plugins`（或重启）才卸载并触发 `on_unload`。
 
 ## R-24 拒绝条件与 `--force`（marker 场景）
 
-在 `<T>/home/profiles_run_elsewhere/work.json` 写入 `{"plugin":"m0-gw","since":...}`（`profiles_run_elsewhere.py` 文档：marker 路径 `<hermes root>/profiles_run_elsewhere/<profile>.json`，`plugin` 字段指明归属插件；判定函数 `plugins_cmd.py:136-150` `_refuse_while_running_profiles`，`plugins_cmd_remove.py:204-221`）：
+在 `<TEST_HOME>/profiles_run_elsewhere/work.json` 写入 `{"plugin":"m0-gw","since":...}`（`profiles_run_elsewhere.py` 文档：marker 路径 `<hermes root>/profiles_run_elsewhere/<profile>.json`，`plugin` 字段指明归属插件；判定函数 `plugins_cmd.py:136-150` `_refuse_while_running_profiles`，`plugins_cmd_remove.py:204-221`）：
 
 | 操作（marker 存在时） | rc | 输出 | 状态 |
 |---|---|---|---|
@@ -34,9 +34,9 @@
 
 ## R-25 清理与真实环境复核
 
-- 结束临时 gateway：`SIGTERM` → 日志 `Shutdown context: signal=SIGTERM …`，进程退出；复查无残留 `gateway run`（临时 home）进程；`ss -ltnp` 只有真实 gateway 17835 在 9120。
+- 结束临时 gateway：`SIGTERM` → 日志 `Shutdown context: signal=SIGTERM …`，进程退出；复查无残留 `gateway run`（临时 home）进程；`ss -ltnp` 仅见真实 gateway 进程在监听（测试 gateway 未启用平台/端口）。
 - 删除 `<T>` 与 scratch 标记。
-- 真实环境：`config.yaml` sha256 `6dc080e4…`、`.env` a21f5227…、`projects.db` mtime 1798170315、`gateway.pid` 1798177777、`gateway.sock` 1798177782、`plugins/` 列表同基线；真实 gateway 17835 存活、未执行任何 disable/remove/restart。
+- 真实环境：`config.yaml` sha256 `<HASH>`、`.env` <HASH>、`projects.db` mtime <TS>、`<HERMES_HOME>` 下 gateway 状态文件 <TS>、socket 文件 <TS>、`plugins/` 列表同基线；真实 gateway <PID> 存活、未执行任何 disable/remove/restart。
 - 未读 `projects.db`/`state.db` 内容；未写代码；未改核心。
 
 ## 未验证 / 边界（更新 U-03）
