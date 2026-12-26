@@ -19,10 +19,11 @@ _SECTION_MAX_CHARS = 1200
 
 _WORKFLOW_REMINDER = (
     "## hermes-code-agent\n\n"
-    "Workflow reminder for this project:\n"
-    "- Load the bundled skill `hermes-code-agent:workflow` when starting a coding task.\n"
-    "- Plan before editing, keep changes scoped, and follow the project's existing conventions.\n"
-    "- Verify with the project's own test/lint/build commands; report what actually ran and what was not verified.\n"
+    "Workflow reminder:\n"
+    "- Understand first: read conventions, modules, callers, tests; plan before editing.\n"
+    "- Scope changes: trace cross-file impact; keep edits minimal and consistent.\n"
+    "- Verify for real: reproduce failures, fix root causes, run relevant tests/lint/build as risk warrants; report what ran.\n"
+    "- Review before finishing: inspect the diff for edge cases, missed impact, regressions; report evidence and gaps.\n"
 )
 
 

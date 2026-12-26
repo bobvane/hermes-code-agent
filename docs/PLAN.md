@@ -1,6 +1,6 @@
 # hermes-code-agent 开发计划（v2.0 轻量基线）
 
-> 状态：**v2.0 轻量基线（已实现并完成 v0.1.0 受控生命周期验证）**；取代 v1.26 平台化设计（历史设计稿见 `docs/DESIGN-DRAFT.md`，当前实现说明见 `docs/DESIGN.md`）。目标基线 **Hermes v1.1.1**（`hermes_sdk` 0.1.0-beta）。
+> 状态：**v2.0 轻量基线（已发布 v0.1.0）+ v0.2.0 工作流增强（阶段五发布准备评估完成、阶段六发布前文本修订完成；等待发布审核，尚未提交/发布）**；取代 v1.26 平台化设计（历史设计稿见 `docs/DESIGN-DRAFT.md`，当前实现说明见 `docs/DESIGN.md`）。目标基线 **Hermes v1.1.1**（`hermes_sdk` 0.1.0-beta）。
 >
 > 收敛原则：**实用优先、最小复杂度**。交付一个真正好用的 Hermes Skill/插件，不另造运行体系、不重复实现 Hermes 原生能力、安装简单、卸载干净、不改 Hermes 核心、不影响宿主/Gateway/Docker/网络。
 
@@ -137,3 +137,13 @@ hermes plugins remove hermes-code-agent
 - `docs/REPORT-PHASE3-CODE-AUDIT.md` — 代码审计与静态验证报告。
 - `docs/REPORT-PHASE3.1-INSTALL-SOURCE.md` — 子目录安装机制只读核实报告。
 - `docs/REPORT-PHASE4-LIFECYCLE-TEST.md` — 受控环境真实生命周期验证报告。
+
+## 12. v0.2.0 迭代（工作流增强，等待发布审核）
+
+- **目标**：让 v0.1.0 的提醒转化为可执行的工程行为——理解项目、定位根因、审查交付；不增加插件基础设施。
+- **范围内**：`plugin/skill/SKILL.md` 六部分决策规则（Project Recon / Plan & Scope / Impact & Small Changes / Verification & Regression / Debug & Root Cause / Review & Report）；提醒升级为 4 条（约 437 字符，≤450）；`plugin.yaml` 版本 `0.2.0`；README/DESIGN/PLAN 与测试断言。`plugin/__init__.py` 仅提醒文本常量变化，控制流不变。
+- **原生能力路由**：按条件引用当前环境可用的 `systematic-debugging`、`requesting-code-review`、`test-driven-development`、`codebase-inspection` 及原生 `/plan`、`todo_list`、`search_files`、`delegate_task`；不可用/加载失败时回退内置步骤，不阻塞。
+- **复杂度分级**：L0 只读/问答不执行流程；L1 小改动轻量自查；L2 非平凡改动走完整流程，按风险决定是否独立 reviewer；L3 先 `/plan` 拆分并继承完整流程，与 L2 重叠时按 L3 处理。
+- **明确不做**：新配置键、Hook、线程、子进程、网络、依赖、数据库访问、自动执行器、多 Agent 编排、修改 `verify_on_stop`/`checkpoints` 等全局配置、删除 `.hermes/code-agent/` 可选笔记。
+- **里程碑**：阶段一现状评估（完成）；阶段二详细设计（完成）；阶段三本地实现、测试与报告（审核通过）；阶段四隔离安装与生命周期验证（通过并关闭）；阶段五发布准备评估（完成）；阶段六发布前文本修订（完成）；当前等待发布审核，尚未提交、尚未发布；后续 Git 提交、Tag/Release 与生产升级需另行授权。
+- **自用观察**：后续只使用会话内可见信息、项目 Git/测试/CI 产物、文本日志、用户反馈与手写记录；**禁止读取任何生产数据库**。
