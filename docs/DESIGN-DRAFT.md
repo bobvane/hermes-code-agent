@@ -59,60 +59,73 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 ## 4. verifier.py（同步验证）
 
 ```
+# ===== M2: verifier（只产出可信结果，不形成 hook 指令、不发通知、不重试） =====
+def execute_verification(session_id, project_id, slug, primary_path, coding, attempt, changed_paths) -> Outcome:
+  deadline = now() + min(timeout_seconds, hook_budget - 5)
+  match = resolve_command(project_id, slug, primary_path)     # OK | ABSENT | INVALID
+  if match.kind == ABSENT:  return Outcome("skipped", "no_command")
+  if match.kind == INVALID: return Outcome("not_run", "config_invalid", detail=match.reason)
+  if backend != local:      return Outcome("not_run", "backend_unsupported")
+  if platform != POSIX:     return Outcome("not_run", "platform_unsupported")
+  if not acquire_slot(project_id): return Outcome("not_run", "busy")
+  try:
+    snap1 = fingerprint(project_id, changed_paths, budget=2s)
+    if snap1 is UNAVAILABLE: return Outcome("not_run", "fingerprint_unavailable")
+    tmp = make_run_tmp()                    # 临时 HOME + TMPDIR（见「临时目录生命周期」）
+    try:
+      res = run_argv(match.argv, cwd=primary_path, deadline=deadline, env=minimal_env(tmp))
+    finally:
+      reap = reap_group(pid, pgid)          # 清理组 + 扫残留；不抛异常，只回报 cleanup_incomplete
+      finish_run_tmp(tmp, reap)             # 见「临时目录生命周期」
+    try:
+      snap2 = fingerprint(project_id, changed_paths, budget=2s)
+    except Exception:
+      log_exception(); snap2 = UNAVAILABLE  # 不在这里提前返回：交给下面的优先级表
+    # 判定优先级（高 → 低）：
+    #   fail(spawn_error) > timeout > not_run(fingerprint_unavailable | 仅当 snap2 不可用且无更高优先级原因)
+    #   > stale > fail(non_zero) > not_run(cleanup_incomplete) > pass
+    if res.spawn_error:
+      return Outcome("fail", "spawn_error", rc=None, summary=res.summary,
+                     cleanup_incomplete=reap.incomplete, fingerprint_unavailable=(snap2 is UNAVAILABLE))
+    if res.timed_out:
+      return Outcome("timeout", "timeout", note_changed=(snap2 is not UNAVAILABLE and snap2 != snap1),
+                     cleanup_incomplete=reap.incomplete)
+    if snap2 is UNAVAILABLE: return Outcome("not_run", "fingerprint_unavailable", cleanup_incomplete=reap.incomplete)
+    if snap2 != snap1:       return Outcome("stale", "fingerprint_changed", cleanup_incomplete=reap.incomplete)
+    if res.returncode != 0:  return Outcome("fail", "non_zero", rc=res.returncode, summary=res.summary,
+                                           cleanup_incomplete=reap.incomplete)
+    if reap.incomplete:      return Outcome("not_run", "cleanup_incomplete")
+    return Outcome("pass", "exit_0", rc=0, summary=res.summary)
+  except Exception:
+    log_exception(); return Outcome("not_run", "internal_error")
+  finally:
+    release_slot(project_id)
+
+# ===== M3: closer（唯一产生 hook 返回/当轮通知/重试策略的地方） =====
 def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
-  # 外层异常边界：任何未预期异常都不得抛给 Hermes 或中断对话
   try:
     if not active or not autotest.enabled or not coding:
       record_skipped("not_active_or_disabled"); return None
     if attempt > max_repair_rounds:
       record_skipped("attempt_exhausted"); return None
-    match = resolve_command(project_id, slug, primary_path)
-    if match is ABSENT:
-      record_skipped("no_command"); return None
-    if match is INVALID:
-      return not_run_and_notify("config_invalid", detail=match.reason)
-    if backend != local:
-      return not_run_and_notify("backend_unsupported")
-    if platform != POSIX:
-      return not_run_and_notify("platform_unsupported")
-    if not acquire_slot(project_id):
-      return not_run_and_notify("busy")
-    deadline = now() + min(timeout_seconds, hook_budget - 5)
-    try:
-      snap1 = fingerprint(project_id, changed_paths, budget=2s)
-    except Exception:
-      log_exception(); return not_run_and_notify("fingerprint_unavailable")
-    if snap1 is UNAVAILABLE:
-      return not_run_and_notify("fingerprint_unavailable")
-    # run_argv 内部处理 Popen/输出线程/reap_group 异常，不向钩子外抛异常
-    res = run_argv(match.argv, cwd=primary_path, deadline=deadline,
-                   env=minimal_env(run_tmp_home, run_tmp_dir))
-    try:
-      snap2 = fingerprint(project_id, changed_paths, budget=2s)
-    except Exception:
-      log_exception(); snap2 = UNAVAILABLE
-    if snap2 is UNAVAILABLE:
-      return not_run_and_notify("fingerprint_unavailable")
-    # 判定优先级：spawn_error > timeout > stale > non_zero > cleanup_incomplete > pass
-    if res.spawn_error:
-      record(fail, subtype="spawn_error")
-      return continue_msg(f"测试无法启动：{res.error}；请检查环境后用 terminal 运行。")
-    if res.timed_out:
-      record(timeout, cleanup_incomplete=res.cleanup_incomplete)
-      note = "（且期间被监控文件有变化）" if snap2 != snap1 else ""
-      return continue_msg(f"自动测试超时（>{N}s）{note}，请用 terminal 跑完整测试并修复后结束。")
-    if snap2 != snap1:
-      record(stale); notify_unverified("stale"); return None
-    if res.returncode != 0:
-      record(fail, subtype="non_zero")
-      return continue_msg(f"自动测试未通过（{match.display}）：{res.summary} 修复后重跑测试再结束。")
-    if res.cleanup_incomplete:
-      return not_run_and_notify("cleanup_incomplete")
-    record(pass); return None
+    out = execute_verification(...)          # M2；M2 自身不会返回 continue/通知
+    record(out)                              # 进程内最近结果（重启不保证可查）
+    if out.status in ("skipped", "pass"): return None
+    if out.status == "fail":                 # spawn_error / non_zero
+      return continue_msg(out.continue_message())
+    if out.status == "timeout":
+      return continue_msg("自动测试超时（>Ns）" + ("（且期间被监控文件有变化）" if out.note_changed else "")
+                          + "，请用 terminal 跑完整测试并修复后结束。")
+    # stale / not_run：当轮可见
+    return notify_unverified(out)            # post_message → 退路 continue（不扣修复轮次）→ 只写诊断；返回 None
   except Exception:
-    # 兜底：记录 internal_error、尽力清理、尝试当轮提示；绝不向 Hermes 抛异常
-    log_exception(); safe_cleanup()
-    return not_run_and_notify("internal_error")
+    # 兜底：每一段各自包 try，处理器自身绝不再抛
+    try: log_exception()
+    except Exception: pass
+    try: safe_cleanup()
+    except Exception: pass
+    try: return not_run_and_notify("internal_error")
+    except Exception: return None
 ```
 
 **当轮可见提示**：`stale`/`not_run` 时调用 `ctx.post_message`（SDK：`ctx.session.post`）发一条短提示「自动验证未完成（原因：…），本次未验证」；`/code-agent status` 显示最近结果与原因；状态只在当前插件进程内保留（重启不保证可查）。`post_message` 在钩子线程不可用时按 PLAN §6 退路处理。
@@ -123,7 +136,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 - 输出采集线程异常只记日志，继续排空管道与执行超时/回收；若因此无法得到可信退出码或摘要，最终状态降级为 `not_run(internal_error)`，不得判 `pass`。
 - `reap_group()` 自身失败或超过 2 s：不得抛异常；记 `cleanup_incomplete=true` 与诊断；若同时超时保留 `timeout`（带 `cleanup_incomplete`），若正常退出则不得 `pass` → `not_run(cleanup_incomplete)`；已知仍有残留进程时绝不判 `pass`。
 - `fingerprint()` 两次调用各自的异常/超时/不可用都归 `not_run(fingerprint_unavailable)`；`post_message`/`ctx.session.post` 异常只记日志，走 PLAN §6 退路（当轮 `continue` 让模型注明未验证；再不行只在诊断可见，绝不抛出）。
-- 整个钩子最外层 `except Exception` 捕获所有漏网异常：记录 `internal_error`、`safe_cleanup()`（尽力回收进程/线程/临时 HOME）、尝试当轮可见提示，返回 `None`（或退路 `continue`），**绝不向 Hermes 冒泡**。异常分类与注入测试列为 M0 #33。
+- 整个钩子最外层 `except Exception` 捕获所有漏网异常，且**处理器内每步各自 `try/except`**：`log_exception()`、`safe_cleanup()`（尽力回收进程/线程/临时 HOME）、`not_run_and_notify()` 每一步再抛都只吞掉并继续下一步，最坏只 `return None`，**绝不向 Hermes 冒泡**。异常分类、**处理器自身故障**与注入测试列为 M0 #33。
 - `not_run_and_notify(reason)`：先写入进程内最近验证状态 `not_run(reason)`，再尝试当轮 `post_message`；提示失败时若 `attempt <= max_repair_rounds` 且本会话未提示过，返回一条 `continue` 让模型注明未验证（不增加修复轮数）；再不行只写诊断。
 
 要点：
@@ -133,7 +146,8 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 - **终端后端**：SDK `services.host_settings.get("terminal.backend")` 公开只读（白名单允许项）；legacy 退路 `hermes config get terminal.backend`。
 - **环境**：最小白名单 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`；每次验证创建**临时 `HOME` 与 `TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_PRELOAD`/`LD_LIBRARY_PATH` 等，避免引入额外模块或泄露宿主凭据）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剔除 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。子进程不是沙箱：可读项目文件、写项目外文件、访问网络、执行项目代码。
 - **进程（平台分支写死）**：**POSIX（v0.1 支持）**：`start_new_session=True`；超时 `os.killpg(pgid, SIGKILL)` 杀整组；**清理前不提前 reap 主进程**：用 `waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)`（或 pidfd/等价机制；M0 核实可用性）观察退出但不回收，使 leader 保持 zombie、其 PID/PGID 在清理窗口内不被系统复用；在此窗口内扫描同组残留并 `killpg`，再 `waitpid` 回收 leader。清理动作总预算 ≤2 s；失败/超时记 `cleanup_incomplete`（不抛异常，已知残留不得判 `pass`）；平台不支持 WNOWAIT 时退回 best-effort 并在诊断标注，不能声称完全无竞态。`on_cleanup`/`on_unload` 回收仍在跑的子进程。**边界**：自行 `setsid()` 逃出新会话的后代无法追踪（不做 cgroup 级保证，文档写明）。**Windows（v0.1 不支持自动验证）**：直接 `not_run`（`platform_unsupported`），不启动子进程、不以「只杀父进程」冒充完整清理；Job Object（`CreateJobObject` + `AssignProcessToJobObject` + `TerminateJobObject`）进程树回收列入 M4。
-- **输出采集**：不用无界 `communicate()`。`Popen(..., stdout=PIPE, stderr=STDOUT)` 把 stdout/stderr 合流成**单一有序管道**（不是两条流分别缓冲）；只保留**一份**头 10 行 + 尾 30 行（基于合流后的顺序），裸文本总上限 **256 KB（stdout+stderr 合计）**，超出部分丢弃并标 `… truncated …`；达到上限后继续排空管道直到进程退出（防管道写满死锁）；采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。**脱敏**：在最终保留的 head/tail 摘要上统一执行 `redact_sensitive_text`（不在每个读取块上各自脱敏），读取时保留跨块 carry-over（如 256 字节）用于跨读取块匹配；跨截断边界被切开的值无法保证完整匹配，属尽力而为，不夸大。
+- **输出采集（有界头 + 有界滚动尾）**：不用无界 `communicate()`。`Popen(..., stdout=PIPE, stderr=STDOUT)` 把 stdout/stderr 合流成**单一有序管道**。采集器维护两个有界缓冲：**头部缓冲**（前 10 行，按字节上限 64 KB，超出即停写）；**尾部环形缓冲**（`collections.deque` 按行保存，始终保留**最近 30 行**、总字节上限 64 KB；每行先截到 8 KB 再入队；超限丢最旧行）。256 KB 合计预算包含两者 + 当前行拼接缓冲 + 脱敏 carry-over(≤256 B)；超过 256 KB 的中间输出**继续从管道读出并丢弃**（排空防死锁），但**尾部缓冲从整个执行过程持续更新**，所以最终「尾 30 行」是程序真正的最后 30 行；最终摘要 = 头部 10 行 + `… truncated …` + 滚动尾 30 行（未超限则全部）。采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。**脱敏**：在最终保留的 head/tail 摘要上统一执行 `redact_sensitive_text`（不在每个读取块上各自脱敏），读取时保留跨块 carry-over（如 256 字节）用于跨读取块匹配；跨截断边界被切开的值无法保证完整匹配，属尽力而为，不夸大。
+- **临时目录生命周期（HOME/TMPDIR）**：`run_tmp = tempfile.mkdtemp(prefix="hermes-code-agent-...")`，内含 `home/` 与 `tmp/`；仅通过 `env` 传给本次子进程。**完整回收**（`reap.incomplete == false`）→ 立即 `shutil.rmtree(run_tmp, ignore_errors=True)`；**回收不完整**（可能仍有子进程用着）→ **不删**，把路径登记到进程内「待清理临时目录」列表，之后每次验证结束与 `on_cleanup`/`on_unload` 时重试删除（先确认该路径无本插件登记的子进程再删）。删除失败只记 `tmp_cleanup_failed` 诊断（**不**把 `pass` 改成 `fail`）；登记列表随进程退出丢失（极端崩溃时残留由系统临时目录负责，文档写明 best-effort）。
 - **并发**：进程内全局信号量上限 2 个验证子进程、同一项目 1 个；拿不到许可 → 本次 `not_run`（`busy`）。
 - **命令匹配规则**（PLAN 与本文一致）：`autotest.commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序检查；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；值必须是非空 `list[str]` 且每项为字符串。**高优先级键存在但值无效时禁止回退低优先级键** → `not_run(config_invalid)`（不执行任何命令，诊断与当轮提示）；只有键不存在才继续下一优先级。多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定。诊断只显示命中键、可执行文件名/解析路径与参数数量或脱敏摘要，不完整回显可能含敏感信息的 argv。
 - **指纹**：`changed_paths`（`pre_verify` 传入）+ 项目根清单文件（`pyproject.toml`、`package.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`go.mod`、`Cargo.toml`）。**能力边界**：`pass` 只表示「退出码 0 + 被监控集合前后一致」，不表示整个工作区无外部修改；不是安全沙箱，有 TOCTOU 理论窗口（检查后读取前被替换），只做尽力而为的完整性校验。
@@ -141,7 +155,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
   - **路径安全**：每项 `resolve()` 后必须 `relative_to(project_root.resolve())`（Windows `os.path.normcase` 归一化比较），拒绝 `../` 穿越与指向项目外的符号链接。权限等读取错误才 `not_run`。
   - **完整性**：改动文件做内容 `sha256`（不只看 `mtime_ns,size`：改回相同大小或还原时间戳也能发现）；项目清单文件同样哈希；总读取预算默认 8 MB，超预算 → `not_run`。
   - 返回 `None`/`UNAVAILABLE` 表示读不到/不安全，按 `not_run(fingerprint_unavailable)` 处理（绝不当作 `pass`）。
-- **状态**：执行状态 `queued/running/completed`（同步执行下只在内部瞬时存在）；验证结果 `pass/fail/timeout/stale/not_run`（`fail` 子类型 `non_zero`/`spawn_error`）；**`skipped/not_applicable`** 不是验证结果，仅记录未触发原因（`not_active_or_disabled`/`attempt_exhausted`/`no_command`）。判定优先级 `spawn_error > timeout > stale > non_zero > cleanup_incomplete > pass`；`not_run` 原因：`busy`/`fingerprint_unavailable`/`platform_unsupported`/`backend_unsupported`/`config_invalid`/`internal_error`/`cleanup_incomplete`。`stale`/`not_run` 当轮 `post_message` 提示（或 PLAN §6 退路）+ 诊断可见；不当作通过；只在进程内保留。
+- **状态**：执行状态 `queued/running/completed`（同步执行下只在内部瞬时存在）；验证结果 `pass/fail/timeout/stale/not_run`（`fail` 子类型 `non_zero`/`spawn_error`）；**`skipped/not_applicable`** 不是验证结果，仅记录未触发原因（`not_active_or_disabled`/`attempt_exhausted`/`no_command`）。判定优先级 `fail(spawn_error) > timeout > not_run(fingerprint_unavailable，仅当 snap2 不可用时) > stale > fail(non_zero) > not_run(cleanup_incomplete) > pass`（与 `execute_verification` 的实现顺序一致，不允许在算完 snap2 后提前返回而覆盖 spawn_error/timeout）；`not_run` 原因：`busy`/`fingerprint_unavailable`/`platform_unsupported`/`backend_unsupported`/`config_invalid`/`internal_error`/`cleanup_incomplete`。`stale`/`not_run` 当轮 `post_message` 提示（或 PLAN §6 退路）+ 诊断可见；不当作通过；只在进程内保留。
 - **输出**：`redact_sensitive_text`（若白名单可用）或常见模式（`token/secret/password/key=`、`Bearer …`、URL 凭据）+ 头 10 行/尾 30 行 + ≤4000 字符 + 字节上限。
 - **无基线**：首次也如实报告失败，摘要附「若为改动前已存在，请说明」。
 - **manual 测试不记账**：只信插件自己子进程的退出码。
@@ -192,7 +206,7 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 |---|---|---|---|
 | 1 | `pre_verify` 在钩子里同步阻塞 ≤20 s 安全（worker 槽、超时 30 s fail-open、先到先得） | 读 `plugins_dispatch.py`/`turn_stop_gates.py` + 实跑 | 缩短预算或改「只提示模型自己跑」 |
 | 2 | `pre_verify` payload：`session_id`、`coding`、`attempt`（从 0 起）、`changed_paths` | 打日志实跑 | 调整依赖字段 |
-| 3 | `open_persistence_reader` 可读会话行 `project_id` | 实跑 | 只读 sqlite 读 `state.db`（耦合增为 2 个文件） |
+| 3 | `open_persistence_reader` 可读会话行 `project_id` | 实跑（**仅技术可行性**） | 备用方案 E-1b：只读 sqlite `state.db` 读会话行——**需单独批准**，M0 只能验证其可行性，不得视为已获授权 |
 | 4 | `projects.db`：`archived`、`primary_path` 列 + `PRAGMA` 探测可用 | 实跑 | 调整列探测 |
 | 5 | `terminal.backend` 可用 `hermes config get` 读取 | 实跑 | 只读解析 `config.yaml` |
 | 6 | `register_system_prompt_section` 渲染函数字段与求值时机 | 读源码 + 实跑 | 明确限制，只靠 `pre_llm_call` |
@@ -227,5 +241,19 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 | 35 | 配置优先级与诊断脱敏：高优先级键无效时不回退（`not_run(config_invalid)`）；argv/环境诊断不泄露敏感值 | 单测 + 实跑 | 调整配置解析/诊断 |
 | 36 | 输出合流与脱敏：`stderr=STDOUT` 单管道顺序、头 10/尾 30 行同一流、256 KB 合计上限、超限排空防死锁、跨读取块敏感串脱敏 | 单测 + 100 MB 日志实跑 | 调整缓冲/脱敏策略 |
 | 37 | `skipped/not_applicable` 与 `not_run` 状态落地及当轮提示：未配置命令不记 `not_run`；busy/platform/backend/fingerprint/config/internal/cleanup 记 `not_run` 并可见 | 实跑 + 日志 | 调整状态机/提示退路 |
+| 38 | 判定优先级与实现顺序一致：spawn_error + snap2 不可用 → `fail(spawn_error)`；timeout + snap2 不可用 → `timeout`；normal + snap2 不可用 → `not_run(fingerprint_unavailable)` | 故障注入单测 | 调整判定顺序 |
+| 39 | 异常处理器自身故障：`log_exception`/`safe_cleanup`/`not_run_and_notify` 各自抛错 → 钩子仍只返回 `None`、不冒泡 | 故障注入单测 | 修边界后再实现 |
+| 40 | 临时 HOME/TMPDIR 生命周期：完整回收即删；回收不完整保留并登记重试；`on_cleanup`/`on_unload` 重试删除；删除失败只记诊断不改 `pass` | 实跑（含模拟删除失败） | 调整为「回收不完整时一律保留至卸载」 |
+| 41 | 尾 30 行为真正最后 30 行（100 MB 日志下头部 10 行 + 滚动尾 30 行 + 内存不超 256 KB） | 实跑 + 内存观测 | 缩小行数/字节上限 |
+
+**M0 完成判定（分类口径，新增）**：38 项逐项在报告里标四类之一，不允许「有退路但没结论」：
+- **A 准入必须**（失败 → 停下重审计划，不进 M1）：#1 #2 #12 #13 #32；
+- **B 可降级**（按写明退路继续）：SDK 相关 #20 #23 #27、`host_settings` #5、`post_message` #28、备份读取 E-1b #3、子代理 #11 #21、异常/清理细节 #33 #34 #39 #40 等；
+- **C 决定产品范围**（失败 → 按 PLAN §11 只发布体检+规则集，不发布 auto-test）：同步阻塞安全 #1/#18、项目绑定 #3/#4、输出与判定 #19/#25/#36/#38；
+- **D 仅信息**（记录事实，不阻断）：#8 #10 #14 #17 #24 #31 #37 等。
+退出 M0 的条件：A 类全部「已验证」；C 类全部「已验证」或明确决定砍掉 auto-test；B 类每项写明采用哪条退路；报告附 file:line 或实跑证据。
 
 **M0「只读」定义**：对用户真实环境（真实 Profile、真实仓库、真实配置）只读——不安装/卸载/改配置到真实环境；凡需 install/remove/跑钩子/并发/卸载的实验，一律在临时 `HERMES_HOME` 与临时测试项目里做，结束后删除临时目录。
+
+
+> 修订：本文已随 PLAN v1.7 同步——M2/M3 拆分为 `execute_verification()`（纯产出）与 `on_pre_verify()`（策略层），新增滚动尾缓冲、临时目录生命周期、判定优先级=实现顺序、异常处理器自身不抛、M0 41 项与 A/B/C/D 完成判定。
