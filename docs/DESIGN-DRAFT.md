@@ -263,7 +263,7 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 | 31 | Windows：返回 `platform_unsupported` 且不启动子进程（Job Object 属 M4，不在 v0.1 准入） | 实跑（如有环境）/ 代码审查 | 明确 v0.1 不支持 |
 | 32 | M0 实验隔离：临时 `HERMES_HOME` + 临时 Profile + 临时项目，不碰真实环境 | 流程检查 | 补齐隔离脚本再跑 |
 | 33 | 异常边界注入：`Popen` 异常、输出线程异常、`reap_group` 异常/超时、第二次 `fingerprint` 异常、`post_message` 异常 → 钩子不抛异常，按 `fail(spawn_error)`/`not_run(internal_error|fingerprint_unavailable|cleanup_incomplete)` 落地并尝试当轮可见提示 | 故障注入单测 + 实跑 | 缩小自动化范围或先修边界再实现 |
-| 34 | POSIX 进程组生命周期：`waitid(WNOWAIT)`/pidfd 可用性、leader 未回收窗口内清理同组残留、PGID 复用竞态压力测试、清理超时 ≤2s | 读内核/Python 行为 + 实跑 | 不支持则退回 best-effort 并在诊断/文档标注，不声称完全无竞态 |
+| 34 | POSIX 进程组生命周期：`waitid(WNOWAIT)`/pidfd 可用性、规范清理顺序（killpg → 观察/再杀循环 → 最后 waitpid → 之后不再 killpg）、PGID 复用竞态压力测试、清理超时 ≤2s | 读内核/Python 行为 + 实跑 | 无 `waitid` → `platform_unsupported`（不回退 best-effort、不启动子进程） |
 | 35 | 配置优先级与诊断脱敏：高优先级键无效时不回退（`not_run(config_invalid)`）；argv/环境诊断不泄露敏感值 | 单测 + 实跑 | 调整配置解析/诊断 |
 | 36 | 输出合流与脱敏：`stderr=STDOUT` 单管道顺序、头 10/尾 30 行同一流、256 KB 合计上限、超限排空防死锁、跨读取块敏感串脱敏 | 单测 + 100 MB 日志实跑 | 调整缓冲/脱敏策略 |
 | 37 | `skipped/not_applicable` 与 `not_run` 状态落地及当轮提示：未配置命令不记 `not_run`；busy/platform/backend/fingerprint/config/internal/cleanup 记 `not_run` 并可见 | 实跑 + 日志 | 调整状态机/提示退路 |
