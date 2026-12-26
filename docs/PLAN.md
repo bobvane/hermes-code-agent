@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.24）
+# hermes-code-agent 开发计划（v1.25）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -47,7 +47,7 @@
 
 - **T0 磁盘卸载**：`hermes plugins remove` 返回 0 → 插件目录、`.install-metadata.json` 条目、`config.yaml` 的 enabled/disabled/entries 消失。**T0 不等于运行时卸载完成**：在运行中的 gateway 上（无 marker）实测 remove rc=0、gateway 存活、**`on_unload` 未触发**、旧模块/钩子注册仍驻留在 gateway 进程内。
 - **T1 运行时卸载完成**：宿主执行卸载（`disable` 触发的 gateway `reload-plugins`、显式 `reload-plugins`、或 gateway 重启）→ gateway 内 `on_unload` 执行，插件停掉自有回收线程等运行组件。**T1 才是「插件运行组件零残留」的判定时点**。
-- **T1 零残留不能只凭 `on_unload` 被调用认定**：还须核对（a）插件拥有的线程/子进程均已停止并回收；（b）待回收 leader 的最终 `state`（`reaped`/`lost`/`abandoned`）。若 `on_unload` 时仍有 `pending` leader → 记 `leader_reap_on_unload_unresolved`，属**已知边界**（宿主进程存活期间可能遗留 zombie），不能计入「运行时零残留」或宣称回收完成。
+- **T1 零残留不能只凭 `on_unload` 被调用认定**：还须核对（a）插件拥有的线程/子进程均已停止并回收；（b）待回收 leader 的最终 `state`（`reaped`/`lost`/`abandoned`）。若 `on_unload` 时仍有 `pending` leader → 记 `leader_reap_on_unload_unresolved`，属**已知边界**（宿主进程存活期间可能遗留 zombie），不能计入「运行时零残留」或宣称回收完成。**且 `abandoned` 不得与 `reaped`/`lost` 等同看待**：`reaped` = 已回收；`lost(reaped_elsewhere)` = `ECHILD` 表明已被其他路径回收；`abandoned(capacity|timeout)` 只表示放弃继续跟踪，**不能证明 leader 已回收**——T1 检查到 `abandoned` 时必须另有独立证据证明对应进程已不存在且无遗留 zombie（如 `/proc/<pid>` 不在或 `waitid` 显示已无该子进程），否则仍计为**未解决的回收问题**，不得判零残留。
 - **承诺统一为**：「磁盘卸载（T0）→ 宿主 reload/重启后运行时卸载（T1）」两步完成；**不承诺 `remove` 返回即运行时零残留**（旧模块驻留属 Hermes v1.1.1 行为，见 M0 #22）。在 T0→T1 之间，插件自身保证不依赖常驻来收尾：子进程/线程均有界（≤60 s 回收线程最迟 T1 `on_unload` 停止，见 §6）；验收/报告在 T1 检查零残留，README 写明用户需在 remove 后让 gateway reload 或重启（`disable`→`enable` 也会触发 reload）。
 - **「零残留」= 插件运行组件零残留（T1 时点）**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。**也不包含 Hermes 宿主自己管理的缓存/锁文件**（F-07）：例如 `<HERMES_HOME>/cache/plugin-update-locks/<plugin>.lock`（0 字节）由宿主 `hermes_cli/plugins_auto_update.py:35-54` `plugin_update_lock()` 经 `_file_lock` 创建，用于 gateway 自动更新 / CLI / Desktop / dashboard 多进程更新互斥，卸载不删、后续更新同 id 复用；插件不擅删，验收只记录其路径与性质——**不得笼统宣称「卸载后 Hermes 文件系统零残留」**。
 
@@ -380,6 +380,10 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - **措辞收紧**：`--force` 保留 marker 的后续 profile 影响维持「源码推断、未实测」；无 messaging platform 的 gateway 实验不用于宣称平台适配器 live 行为（U-03 残余保留）；Windows pending-delete 仍未验证。
 - **运行环境纪律**：临时 `HERMES_HOME` 不等于 OS 隔离；后续实验在 NAS 生产环境上只对明确目标做删除/终止/重启（逐项列出路径或 PID，不用可能扩大范围的通配/递归目标），不触碰真实 gateway、系统目录与配置。
 - 版本同步 v1.23（PLAN / DESIGN / README）。
+
+## 34. v1.25 修订记录（abandoned 不计零残留）
+
+- **T1 判定补充**：`abandoned(capacity|timeout)` 只是放弃跟踪，**不证明 leader 已回收**；T1 查到 `abandoned` 须另有独立证据（`/proc/<pid>` 不存在或 `waitid` 无该子进程等）才可判零残留，否则记为未解决的回收问题。仅 `reaped` 与 `lost(ECHILD)` 可视为已回收/无 zombie。PLAN §3、DESIGN §1、README 同步；版本 v1.25。
 
 ## 33. v1.24 修订记录（T1 零残留判定细则）
 
