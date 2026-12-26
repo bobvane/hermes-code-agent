@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.19）
+# hermes-code-agent 开发计划（v1.20）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -68,7 +68,7 @@
 
 - **状态口径**：技术可行 ≠ 审批通过 ≠ 允许实现。未获 E-1 批准前，上表第 2 行仅作为 M0 调研与退路决策依据，不得进入实现。
 - 永不改成按 `cwd`/git 根目录自动激活（破坏生效铁律）。
-- **项目稳定标识（测试命令配置的键）**：`project_id` 是 Hermes 数据库内的标识，删项目重加/换 `$HERMES_HOME`/换机器可能变。`autotest.commands` 的键按顺序匹配：**`project_id` → 项目 `slug` → 主目录绝对路径**（`primary_path`），首个命中为准；诊断里显示命中哪个键并警告「用 id 写的键在项目重建后可能失效」。M0 验证 `project_id`/`slug` 的生成与重建后是否稳定。
+- **项目稳定标识（测试命令配置的键）**：`project_id` 是 Hermes 数据库内的标识，删项目重加/换 `$HERMES_HOME`/换机器可能变。`autotest_commands` 的键按顺序匹配：**`project_id` → 项目 `slug` → 主目录绝对路径**（`primary_path`），首个命中为准；诊断里显示命中哪个键并警告「用 id 写的键在项目重建后可能失效」。M0 验证 `project_id`/`slug` 的生成与重建后是否稳定。
 - **本机 v1.1.1 已核实**：`state.db.sessions` 有 `project_id` 列且当前会话有值；`projects.db` 有 `archived`、`primary_path`（表结构相对 v1.0.5 未变，只新增了 `project_agents` 等 4 张表）。
 - 路径 `resolve()` 后必须是目录；列缺失/版本变化 → 不激活；`PRAGMA table_info`/`user_version` 探测 + CI schema 契约测试。
 - 缓存：按 `session_id` 内存缓存，**短 TTL + 主动失效**（每次 `pre_llm_call` 复核项目是否仍存在/未归档/目录仍在；任何一项变了立刻失效），不只靠 TTL。
@@ -81,7 +81,7 @@
 - 在 `pre_verify`（收尾闸门）里直接跑该项目**用户显式配置的快速测试**，硬超时显著小于钩子超时（默认 **20 s**，可配，上限留余量）。
 - 退出码 0 → 放行；非 0 → `continue` 回灌摘要，模型修复后再验证（`max_repair_rounds`，默认 2，同时受宿主 `max_verify_nudges`=3 约束）。
 - 超时 → 回灌「测试超时，请你自己用 `terminal` 跑完整测试并修复」（顺带走宿主审批）。
-- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest.commands`：键可为 `project_id` / `slug` / 主目录绝对路径 → argv 列表，按 id→slug→路径首个命中；未列出的项目不执行）。**配置优先级与错误**：高优先级键存在但值无效（空列表、非 `list[str]`、非法键值）时禁止回退到低优先级键，视为配置错误 → `not_run(config_invalid)`（诊断与当轮提示，不执行任何命令）；只有高优先级键不存在才继续匹配。未命中任何键属于未启用验证 → `skipped(no_command)`（不记 `not_run`）。诊断只显示命中键、可执行文件名与脱敏后的参数摘要，不完整回显可能含敏感信息的 argv。
+- 不跑探测命令：探测结果只在诊断里作建议；**只跑用户按项目显式配置的命令**（`autotest_commands`：键可为 `project_id` / `slug` / 主目录绝对路径 → argv 列表，按 id→slug→路径首个命中；未列出的项目不执行）。**配置优先级与错误**：高优先级键存在但值无效（空列表、非 `list[str]`、非法键值）时禁止回退到低优先级键，视为配置错误 → `not_run(config_invalid)`（诊断与当轮提示，不执行任何命令）；只有高优先级键不存在才继续匹配。未命中任何键属于未启用验证 → `skipped(no_command)`（不记 `not_run`）。诊断只显示命中键、可执行文件名与脱敏后的参数摘要，不完整回显可能含敏感信息的 argv。
 - **删除 v0.1 的**：基线机制（会吞掉首次编辑引入的失败；改为报告全部失败，并提示模型判断是否与本次改动有关）、`fast_command`（占位符注入风险 + `pytest <源文件>` 收集不到测试会以退出码 5 误判失败）、后台防抖/单飞/代际、`post_tool_call` 记账（`pre_verify` 的 `changed_paths` 已足够）、人工测试记账（只跑一个用例/`| tail`/`|| true` 都会造成假通过；只信插件自己子进程的退出码）。
 - 状态拆分：**执行状态**（queued/running/completed）与**验证结果**（pass/fail/timeout/stale/not_run）分开；`running` 不许当通过；`not_run` 明确标记未验证，不假装测过。
 - **轮数语义（写清楚）**：`max_repair_rounds = N` 表示「最多 N 次修复机会」→ 自动验证最多发生 N+1 次：初始验证（`attempt=0`）→ 失败回灌（`attempt` 变 1）→ 修复后第 1 次复验（`attempt=1`）→ … → 修复后第 N 次复验（`attempt=N`）；`attempt > N` 时不再验证。宿主 `agent.max_verify_nudges`（默认 3）是另一个天花板。
@@ -96,7 +96,7 @@
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
 - **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**状态区分（v1.18 起 F-04）**：`skipped/not_applicable`（未激活、autotest 关闭、`attempt > max_repair_rounds`、未配置命令 `no_command`）只记诊断、不当作未验证；**Hermes 的 `coding` 标志降为参考信号，不再作为门控**（不因 `coding=false` 跳过；激活仍严格按 §5 项目归属铁律）——M0 #1/#2 实测 `coding` 依赖宿主工作区识别（需项目标记/代码文件、cwd 非 `$HOME`/`TMPDIR`、`TERMINAL_CWD` 指向），会把文档型仓库等静默漏掉；`not_run` 只用于「本应验证但无法执行/结果不可信」：`busy`、`platform_unsupported`、`backend_unsupported`、`fingerprint_unavailable`、`config_invalid`、`internal_error`、`cleanup_incomplete`。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
 - **异常边界**：整个 `pre_verify` 外层捕获所有 `Exception`（`Popen`、输出采集线程、`reap_group`、`fingerprint`、`post_message` 等任何未预期异常），不得冒泡影响 Hermes 回合或对话；`Popen` 启动失败归 `fail(spawn_error)`，执行器内部异常归 `not_run(internal_error)` 并按状态表尝试当轮可见提示；清理失败/超时记 `cleanup_incomplete` 且不抛异常；所有分类与注入测试见 DESIGN-DRAFT §4 与 M0 清单 #33。
-- **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**；最小环境变量白名单为 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`，每次验证创建**临时 `HOME`/`TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_*` 等）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。**这不是沙箱**——挡不住读项目文件/写项目外文件/访问网络/执行项目代码；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest.commands` 与任何命令都走**同一个**命令校验与执行入口。
+- **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**；最小环境变量白名单为 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`，每次验证创建**临时 `HOME`/`TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_*` 等）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。**这不是沙箱**——挡不住读项目文件/写项目外文件/访问网络/执行项目代码；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest_commands` 与任何命令都走**同一个**命令校验与执行入口。
 - 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
 ## 7. 其余模块
@@ -112,13 +112,13 @@
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `workflow.enabled` | `true` | 是否注入纪律 |
-| `workflow.level` | `remind` | `off`/`remind`/`strong`。`strong` = **仅提示级**更严格（要求先给计划再改代码），不具强制执行或权限封锁能力（v0.1 不注册 `pre_tool_call`） |
-| `autotest.enabled` | `true` | 收尾是否跑同步验证 |
-| `autotest.commands` | `{}` | **按项目**：键 `project_id` 或 `slug` 或主目录绝对路径 → argv 列表（如 `["pytest","-q"]`）；按 id → slug → 路径顺序首个命中；**高优先级键存在但值无效 → `not_run(config_invalid)`，禁止回退低优先级键**；未列出不执行（`skipped(no_command)`）；诊断只显示命中键与脱敏摘要 |
-| `autotest.timeout_seconds` | `20` | 同步验证超时（受钩子超时约束） |
-| `autotest.max_repair_rounds` | `2` | 修复后复验次数上限 |
-| `advisor.enabled` | `true` | 配置体检 |
+| `workflow_enabled` | `true` | 是否注入纪律 |
+| `workflow_level` | `remind` | `off`/`remind`/`strong`。`strong` = **仅提示级**更严格（要求先给计划再改代码），不具强制执行或权限封锁能力（v0.1 不注册 `pre_tool_call`） |
+| `autotest_enabled` | `true` | 收尾是否跑同步验证 |
+| `autotest_commands` | `{}` | **按项目**：键 `project_id` 或 `slug` 或主目录绝对路径 → argv 列表（如 `["pytest","-q"]`）；按 id → slug → 路径顺序首个命中；**高优先级键存在但值无效 → `not_run(config_invalid)`，禁止回退低优先级键**；未列出不执行（`skipped(no_command)`）；诊断只显示命中键与脱敏摘要 |
+| `autotest_timeout_seconds` | `20` | 同步验证超时（受钩子超时约束） |
+| `autotest_max_repair_rounds` | `2` | 修复后复验次数上限 |
+| `advisor_enabled` | `true` | 配置体检 |
 
 其余（`executor`、`allow_detected_command`、`fast_command`、`debounce`、`docs_contract` 等）v0.2 再按实测开放。
 
@@ -324,7 +324,7 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 ## 27. v1.18 评审修订记录（M0 #1/#2 通过后）
 
 - **M0 #1/#2 通过**（见 `docs/m0/REPORT-02-PREVERIFY.md`）：触发门控/顺序、同步阻塞与超时 fail-open、payload（含新观察字段 `telemetry_schema_version`）、`attempt` 从 0 起与宿主上限 3 均已实测；真实模型回合未验证（U-01 保留）。
-- **F-04（设计决策）`coding` 不再是门控**：激活仍严格按 §5 项目归属铁律（会话→项目→主目录）；Hermes 的 `coding` 标志降为**参考信号**，只记入诊断，不再出现在 `skipped` 条件中；是否自动验证由「项目已激活 + `autotest.enabled` + 配置了命令 + 轮数未耗尽」决定。`agent.coding_context: on` 仅作为用户可选的提示，不是插件正常工作的前提。同步删改 §6 状态区分与 §9 验收。
+- **F-04（设计决策）`coding` 不再是门控**：激活仍严格按 §5 项目归属铁律（会话→项目→主目录）；Hermes 的 `coding` 标志降为**参考信号**，只记入诊断，不再出现在 `skipped` 条件中；是否自动验证由「项目已激活 + `autotest_enabled` + 配置了命令 + 轮数未耗尽」决定。`agent.coding_context: on` 仅作为用户可选的提示，不是插件正常工作的前提。同步删改 §6 状态区分与 §9 验收。
 - **F-05（硬约束）钩子超时不等于回调被终止**：宿主超时只放弃等待（fail-open、不 join、不取消），被放弃的回调线程可能继续运行；插件不得依赖宿主超时清理子进程——子进程生命周期只由插件自己的 `deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`（从配置读 `hook_callback_timeout`）与 `safe_reap` 管理；**项目单飞锁覆盖整个回调（含执行与清理）**，上一次被放弃的回调仍在跑时下一次回调 `not_run(busy)`；写入 §6 硬约束与 §9 验收。
 - 版本号同步 v1.18（PLAN / 设计草稿 / README）；本轮未开展 #12/#13、未做真实模型回合、未写实现代码。
 
@@ -335,3 +335,11 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - **F-05 缺口二（预算不足）**：`deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`；**若 `hook_callback_timeout − 5 s ≤ 0` 或预算 ≤0 → 不启动子进程，`not_run(budget_insufficient)`**（新增 not_run 原因），不让 0/负预算进入执行。
 - **验收拆分**：F-05 拆为「正常预算：插件 deadline 先到并完成清理，宿主不超时」与「异常滞留：清理后仍滞留 → 锁不提前释放、下次 `not_run(busy)`」两场景，另加 `hook_callback_timeout ≤ 5 s → budget_insufficient`。
 - **M0 #12 通过**：`config_schema` 扁平 `a.b` 键在 `hermes plugins validate` 上「shape valid」；`dict` 等类型声明与别名（`string/integer/number/boolean/array/object/secret`）合法；未知类型/非 mapping/`required` 非布尔/`config_schema` 为 list/JSON-Schema 嵌套写法均被拒且报错可定位；**实测发现**：扁平点号 schema 键与嵌套 settings 互相不匹配（`ctx.get_config` 只读嵌套、`validate_config_schema` 只按字面键查），详见 `docs/m0/REPORT-03-CONFIG-SCHEMA.md`（→ F-06 设计决策：v0.1 配置键改单段或分组 dict）。
+
+
+## 29. v1.20 评审修订记录（F-06 落实 + M0 #12 通过）
+
+- **F-06 采纳方案 1：配置键全部改单段名**（PLAN §7/§8、DESIGN §7、README 同步）：`workflow_enabled`、`workflow_level`、`autotest_enabled`、`autotest_commands`（仍是 dict 值，键 `project_id`/`slug`/主目录路径 → argv 列表；不是嵌套插件配置）、`autotest_timeout_seconds`、`autotest_max_repair_rounds`、`advisor_enabled`。`config_schema` 按单段键声明（示例见 DESIGN §7）。
+- 明确三条限制并保留：**`choices` 只是 UI 下拉不是校验**；**`secret` 只按 `str` 校验**（非秘密保护）；**`hermes plugins validate` 的 shape valid 只证明清单形状，不等于用户配置值通过**（加载期仅 warning 不阻断，插件自校验）。
+- **M0 #12：通过**（F-06 作为其发现 → 已按评审裁决落实）；#1/#2 记为「通过（非端到端，U-01 保留）」；F-05 设计修订通过、运行时待验证。
+- 本轮只落实文档；未开 #13 之前不启动新实验。

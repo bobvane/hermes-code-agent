@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.19）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.19。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.20）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.20。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -43,7 +43,7 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
   2. `sqlite3.connect(f"file:{path}?mode=ro", uri=True)` 查 `SELECT primary_path FROM projects WHERE id=? AND archived=0`；
   3. `Path(p).resolve()` 后必须是目录。
 - 缓存：`session_id → (expires_at, result)`，TTL 10 s + LRU 256；`pre_llm_call` 每次复核并失效（`project_id` 变了、项目归档、目录消失 → 立即失效）。
-- `resolve_command(project_id, slug, primary_path)`：`autotest.commands` 是 dict，键允许 `project_id`、项目 `slug`、主目录绝对路径；按 **id → slug → 路径** 顺序检查。返回三态：`FOUND(argv, key)`（首个命中的键且值有效）、`ABSENT`（三个键都不存在 → `skipped(no_command)`）、`INVALID(key, reason)`（**高优先级键存在但值无效**：空列表/非 `list[str]`/含非字符串项 → 不得回退低优先级键，直接 `not_run(config_invalid)`）。诊断输出命中键、可执行文件名与脱敏后的参数摘要（不完整回显可能含敏感信息的 argv）。
+- `resolve_command(project_id, slug, primary_path)`：`autotest_commands` 是 dict，键允许 `project_id`、项目 `slug`、主目录绝对路径；按 **id → slug → 路径** 顺序检查。返回三态：`FOUND(argv, key)`（首个命中的键且值有效）、`ABSENT`（三个键都不存在 → `skipped(no_command)`）、`INVALID(key, reason)`（**高优先级键存在但值无效**：空列表/非 `list[str]`/含非字符串项 → 不得回退低优先级键，直接 `not_run(config_invalid)`）。诊断输出命中键、可执行文件名与脱敏后的参数摘要（不完整回显可能含敏感信息的 argv）。
 - 任何异常 → `active=False` 并记 debug；不抛出。
 - **E-1 审批门控**：第 1/2 步读取项目绑定数据属于例外 E-1（**待批准**）；未获批准前仅允许在 M0 临时环境做只读可行性验证，不得进入正式实现；`open_persistence_reader`/`sqlite3` 只读失败一律 `active=False`（不激活），不影响宿主。
 - 子代理：若子会话 `project_id` 为空 → `active=False`（M0 确认是否存在可核实的继承字段）。
@@ -53,7 +53,7 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 - `ctx.register_system_prompt_section("hermes-code-agent", render)`：`render(session_info)` 返回纪律摘要（≤ 限制字数，来自 `SKILL.md`）；冻结于新会话。
 - `pre_llm_call(session_id, user_message, is_first_turn, platform, …)`：
   1. 复核激活（§2）；
-  2. 激活且 `workflow.enabled` 且非 `off` → 返回 `{"context": "<一行提醒 + 任务状态文件路径提示>"}`；否则 `None`；
+  2. 激活且 `workflow_enabled` 且非 `off` → 返回 `{"context": "<一行提醒 + 任务状态文件路径提示>"}`；否则 `None`；
   3. 激活首次进入且全局 `checkpoints.enabled=false` → `ctx.post_message` 提示一次（每会话一次，内存去重）。
 - 任务状态提示：仅提示模型按规则集维护 `.hermes/code-agent/{current-task.md,decisions.md,verification.md}`；插件不写这些文件。
 
@@ -121,7 +121,7 @@ def execute_verification(session_id, project_id, slug, primary_path, attempt, ch
 def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
   try:
     # F-04: coding 不再作为门控；只记录 diag.coding 供诊断
-    if not active or not autotest.enabled:
+    if not active or not autotest_enabled:
       record_skipped("not_active_or_disabled"); return None
     if attempt > max_repair_rounds:
       record_skipped("attempt_exhausted"); return None
@@ -168,7 +168,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 
 要点：
 
-- **命令**：`autotest.commands` 键为 `project_id` / `slug` / 主目录路径 → argv 列表（如 `["pytest","-q"]`），匹配规则见下；`subprocess.Popen(cmd, shell=False, ...)`，不经 shell；拒绝空列表/non-str 项。
+- **命令**：`autotest_commands` 键为 `project_id` / `slug` / 主目录路径 → argv 列表（如 `["pytest","-q"]`），匹配规则见下；`subprocess.Popen(cmd, shell=False, ...)`，不经 shell；拒绝空列表/non-str 项。
 - **预算**：**整个回调**有 deadline = `min(timeout_seconds, hook_budget − 5)`（默认钩子 30 s → ≤25 s）；其中指纹每次 ≤2 s、回收/读线程 join ≤2 s，测试命令用剩余时间；`changed_paths` ≤200 条、单路径 ≤4096 字符。M0 实测钩子阻塞安全性。
 - **终端后端**：SDK `services.host_settings.get("terminal.backend")` 公开只读（白名单允许项）；legacy 退路 `hermes config get terminal.backend`。
 - **环境**：最小白名单 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`；每次验证创建**临时 `HOME` 与 `TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_PRELOAD`/`LD_LIBRARY_PATH` 等，避免引入额外模块或泄露宿主凭据）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剔除 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。子进程不是沙箱：可读项目文件、写项目外文件、访问网络、执行项目代码。
@@ -185,7 +185,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 - **输出采集（有界头 + 有界滚动尾）**：不用无界 `communicate()`。`Popen(..., stdout=PIPE, stderr=STDOUT)` 把 stdout/stderr 合流成**单一有序管道**。采集器维护两个有界缓冲：**头部缓冲**（前 10 行，按字节上限 64 KB，超出即停写）；**尾部环形缓冲**（`collections.deque` 按行保存，始终保留**最近 30 行**、总字节上限 64 KB；每行先截到 8 KB 再入队；超限丢最旧行）。256 KB 合计预算包含两者 + 当前行拼接缓冲 + 脱敏 carry-over(≤256 B)；超过 256 KB 的中间输出**继续从管道读出并丢弃**（排空防死锁），但**尾部缓冲从整个执行过程持续更新**，所以最终「尾 30 行」是程序真正的最后 30 行；最终摘要 = 头部 10 行 + `… truncated …` + 滚动尾 30 行（未超限则全部）。采集线程异常只记日志，不跳过超时杀进程；内存里永不保留完整输出。**脱敏**：在最终保留的 head/tail 摘要上统一执行 `redact_sensitive_text`（不在每个读取块上各自脱敏），读取时保留跨块 carry-over（如 256 字节）用于跨读取块匹配；跨截断边界被切开的值无法保证完整匹配，属尽力而为，不夸大。
 - **临时目录生命周期（HOME/TMPDIR）**：`run_tmp = tempfile.mkdtemp(prefix="hermes-code-agent-...")`，内含 `home/` 与 `tmp/`；仅通过 `env` 传给本次子进程。`finish_run_tmp(tmp, reap)`：**回收完整** → `shutil.rmtree`；**回收不完整**（可能仍有子进程用着）→ 本次**不删**；**无论回收是否完整，只要目录仍存在（rmtree 抛错/未删）就把它登记到进程内「待清理临时目录」列表**。之后每次验证结束与 `on_cleanup`/`on_unload` 时重试删除（先确认该路径下无本插件登记的子进程；不完整场景需等其退出后再删）。删除/登记失败只记 `tmp_cleanup_failed` 诊断（**不**把 `pass` 改成 `fail`）；登记列表随进程退出丢失（极端崩溃残留交给系统临时目录，文档写明 best-effort）。
 - **并发**：进程内全局信号量上限 2 个验证子进程、同一项目 1 个；拿不到许可 → 本次 `not_run`（`busy`）。
-- **命令匹配规则**（PLAN 与本文一致）：`autotest.commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序检查；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；值必须是非空 `list[str]` 且每项为字符串。**高优先级键存在但值无效时禁止回退低优先级键** → `not_run(config_invalid)`（不执行任何命令，诊断与当轮提示）；只有键不存在才继续下一优先级。多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定。诊断只显示命中键、可执行文件名/解析路径与参数数量或脱敏摘要，不完整回显可能含敏感信息的 argv。
+- **命令匹配规则**（PLAN 与本文一致）：`autotest_commands` 键可为 `project_id`、项目 `slug`（DB 唯一）或主目录绝对路径；按 **id → slug → 路径** 顺序检查；路径比较前 `resolve()` + `normpath`（Windows 再 `normcase` 忽略大小写，分隔符统一为 `/` 再比）；值必须是非空 `list[str]` 且每项为字符串。**高优先级键存在但值无效时禁止回退低优先级键** → `not_run(config_invalid)`（不执行任何命令，诊断与当轮提示）；只有键不存在才继续下一优先级。多个键同时命中时用优先级高的并**告警被遮蔽的键**；项目迁移后路径键失配 → 诊断显示「未命中任何键」并提示重新绑定。诊断只显示命中键、可执行文件名/解析路径与参数数量或脱敏摘要，不完整回显可能含敏感信息的 argv。
 - **指纹**：`changed_paths`（`pre_verify` 传入）+ 项目根清单文件（`pyproject.toml`、`package.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`go.mod`、`Cargo.toml`）。**能力边界**：`pass` 只表示「退出码 0 + 被监控集合前后一致」，不表示整个工作区无外部修改；不是安全沙箱，有 TOCTOU 理论窗口（检查后读取前被替换），只做尽力而为的完整性校验。
   - **存在性 + 内容**：快照是 `path -> {present: bool, sha256?: str}`；监控集合中每个候选路径都写入快照，不存在记 `absent`（固定测试配置清单即使缺失也记录 `absent`）。测试期间新增/删除文件或配置（`absent ↔ present`）属于快照变化 → `stale`；`changed_paths` 中测试前后均不存在的已删除文件正常记 `absent`、不降级。
   - **路径安全**：每项 `resolve()` 后必须 `relative_to(project_root.resolve())`（Windows `os.path.normcase` 归一化比较），拒绝 `../` 穿越与指向项目外的符号链接。权限等读取错误才 `not_run`。
@@ -214,7 +214,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 
 - 体检项：`checkpoints.enabled`、审批/工具授权、自动压缩开关、`agent.max_verify_nudges`、auto-lint；逐项「当前值 → 建议值 → 可复制命令」，不代改。
 - 观测：`last_activation_ms`、`last_pre_llm_ms`、`last_pre_verify_ms`、`last_verify_result`、`last_error_code`（进程内存）。
-- `hermes code-agent status`：用 `ctx.register_cli_command(name="code-agent", help="…", setup_fn=_setup, handler_fn=_handler)` 注册 argparse 子树（`code-agent status`）；输出插件版本、`requires_hermes`、各开关、`autotest.commands` 的键与命中键、当前全局体检值。
+- `hermes code-agent status`：用 `ctx.register_cli_command(name="code-agent", help="…", setup_fn=_setup, handler_fn=_handler)` 注册 argparse 子树（`code-agent status`）；输出插件版本、`requires_hermes`、各开关、`autotest_commands` 的键与命中键、当前全局体检值。
 - `/code-agent status`（`ctx.register_command("code-agent", …)`，能拿到 `session_id`）：会话激活状态/原因、项目/主目录、探测到的建议测试命令、最近验证结果与摘要预览（含 `stale`/`not_run` 原因）。
 
 ## 5.5 AGENTS.md 集成（不重造）
@@ -235,7 +235,23 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 
 ## 7. 配置（v0.1）
 
-`workflow.enabled`、`workflow.level`（`off`/`remind`/`strong`，`strong` 仅提示级）、`autotest.enabled`、`autotest.commands`（dict：键 `project_id`/`slug`/主目录路径 → argv 列表）、`autotest.timeout_seconds`（20，暂定，M0 实测后定）、`autotest.max_repair_rounds`（2）、`advisor.enabled`。`config_schema` 用扁平映射与上述类型（dict 用 JSON 编辑器）。
+**键名一律单段（不含 `.`）**——F-06：`ctx.get_config()` 把 `a.b` 按 `.` 拆成嵌套读取，而 `validate_config_schema()` 按字面 settings 键匹配；点号键会导致「类型/required 漏报或误报」（见 `docs/m0/REPORT-03-CONFIG-SCHEMA.md`）。仪表为：
+
+```
+config_schema:
+  workflow_enabled: {type: bool, default: true}
+  workflow_level: {type: str, choices: [off, remind, strong], default: remind}
+  autotest_enabled: {type: bool, default: true}
+  autotest_commands: {type: dict, default: {}}
+  autotest_timeout_seconds: {type: int, default: 20}
+  autotest_max_repair_rounds: {type: int, default: 2}
+  advisor_enabled: {type: bool, default: true}
+```
+
+- `autotest_commands` 是**单个 dict 值**（键 `project_id`/`slug`/主目录路径 → argv 列表），不是嵌套插件配置；整个 dict 用 JSON 编辑器编辑。组内字段的 schema 校验不递归（dict 只校验顶层类型），argv 结构由插件启动前自己校验（空列表/non-str → `not_run(config_invalid)`）。
+- **`choices` 只是 UI 下拉，不是校验**（实测任意字符串可写入且不警告）；需要校验时插件自行判断非法值（`workflow_level` 不在三值 → `config_invalid`/按默认 + 诊断，裁决见 §4 配置优先级规则）。
+- **`secret` 只按 `str` 校验**，不是秘密值保护；凭据仍从环境变量取（如 `plugins.entries.hermes-code-agent.settings` 里不放密钥）。
+- `hermes plugins validate` 的 `config schema — shape valid` **只证明清单声明形状合法，不等于当前用户配置值通过校验**；后者只在加载期以 warning 形式出现（`plugins_loader._validate_plugin_config_schema`，不阻断），或由插件自己校验。
 
 ## 9. M0 契约核实清单
 
@@ -327,3 +343,5 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 > 修订（v1.18）：F-04 `coding` 降为参考信号、不作激活/自动验证门控；F-05 钩子超时不取消回调，子进程与单飞锁完全由插件自管（deadline 读取配置 `hook_callback_timeout`）。
 
 > 修订（v1.19）：F-05 补两缺口——单飞锁由 M3 closer 入口获取/finally 释放并覆盖整个回调（M2 只断言 lease）、预算 ≤0 → `not_run(budget_insufficient)` 不启动；F-05 验收拆正常预算/异常滞留两场景。
+
+> 修订（v1.20）：F-06 采纳方案 1——全部配置键改**单段名**（`workflow_enabled`、`workflow_level`、`autotest_enabled`、`autotest_commands`、`autotest_timeout_seconds`、`autotest_max_repair_rounds`、`advisor_enabled`）；`autotest_commands` 仍为 dict 值；写明 `choices` 非校验、`secret` 仅 str、`validate shape` ≠ 配置值通过。
