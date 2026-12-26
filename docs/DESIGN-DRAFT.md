@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.22）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.22。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.23）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.23。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -34,6 +34,8 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 | 卸载清理 | `@plugin.setup` 的 `ctx.on_cleanup(...)` | `ctx.on_unload(...)` | `core.shutdown()` |
 
 （具体签名/返回结构以 M0 对照 v1.1.1 SDK 源码与实测为准；`ContinueTurn` 的构造参数在 M0 确认。）
+
+> **卸载两阶段（v1.23，M0 #22）**：`T0` `plugins remove` 成功仅删磁盘组件（目录/元数据/配置）；运行中 gateway 内旧模块与已接线钩子仍在，`on_unload` 不触发。`T1` 经 `disable`（触发 gateway `reload-plugins`）、显式 reload 或 gateway 重启后才执行 `on_unload`，此时才算「运行组件零残留」。本设计所有「卸载清理」验收在 T1 检查；`core.shutdown()`/`on_unload` 负责停止自有回收线程与释放进程内状态。
 
 ## 2. activation.py
 
@@ -348,3 +350,4 @@ config_schema:
 
 > 修订（v1.21）：#13 通过；F-07 宿主更新锁不列入插件卸载残留、验收记录不宣称零残留；F-08 首次 enable 会装默认插件/依赖（运维条件，区分三件事）；U-03 只证明无 gateway 场景，运行中 gateway 行为归 #22 待测。
 > 修订（v1.22）：#22 通过——remove/disable 的拒绝由 `profiles_run_elsewhere/<profile>.json` marker 决定而非 gateway 运行本身；无 marker 的 remove 成功但不立即触发 `on_unload`（旧模块驻留，需 reload/重启）；`disable` 触发网关 reload 并 `on_unload`；`--force` 不改 marker。
+> 修订（v1.23）：卸载保证统一为 T0 磁盘卸载 → T1 运行时卸载（reload/重启后 `on_unload`）两阶段，零残留判定在 T1；`--force` 遗留 marker 的后续影响仍为源码推断；临时 HERMES_HOME 非 OS 隔离，删除/终止操作逐项限定目标。

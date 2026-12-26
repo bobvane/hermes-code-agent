@@ -30,7 +30,7 @@
 | `plugins disable m0-gw` | **1** | `Error: Cannot disable plugin 'm0-gw' while it is running profile 'work' elsewhere. …` | 未变 |
 | `plugins remove m0-gw --force` | **0** | `✗ Plugin m0-gw removed from …` | 插件目录/配置/元数据已清除；**marker 文件 `work.json` 仍在**（未被删除）；gateway 仍存活 |
 
-结论：**“运行中拒绝”的真实触发条件是 `profiles_run_elsewhere` marker，而不是 gateway 进程本身**；`--force` 可越过拒绝，但**遗留 marker 不清理**（该 profile 仍被宿主视为「在别处运行」，后续宿主会拒绝运行该 profile，直到手动删除 marker / 由对应插件解除——本次只观察 marker 保留，未测其后续后果）。
+结论：**“运行中拒绝”的真实触发条件是 `profiles_run_elsewhere` marker，而不是 gateway 进程本身**；`--force` 可越过拒绝，但**遗留 marker 不清理**（按 `profiles_run_elsewhere` 源码语义：该 profile 仍被视为「在别处运行」、宿主将拒绝运行它，直到 marker 被移除——**属源码推断，未实测**）。
 
 ## R-25 清理与真实环境复核
 

@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.22）
+# hermes-code-agent 开发计划（v1.23）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -43,7 +43,12 @@
 
 ## 3. 状态边界与「卸载零残留」的定义
 
-**卸载保证的口径（定死）**：「零残留」= **插件运行组件零残留**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。**也不包含 Hermes 宿主自己管理的缓存/锁文件**（F-07）：例如 `<HERMES_HOME>/cache/plugin-update-locks/<plugin>.lock`（0 字节）由宿主 `hermes_cli/plugins_auto_update.py:35-54` `plugin_update_lock()` 经 `_file_lock` 创建，用于 gateway 自动更新 / CLI / Desktop / dashboard 多进程更新互斥，卸载不删、后续更新同 id 复用；插件不擅删，验收只记录其路径与性质——**不得笼统宣称「卸载后 Hermes 文件系统零残留」**。
+**卸载保证的口径（定死，v1.23 两阶段；M0 #22 实测）**：
+
+- **T0 磁盘卸载**：`hermes plugins remove` 返回 0 → 插件目录、`.install-metadata.json` 条目、`config.yaml` 的 enabled/disabled/entries 消失。**T0 不等于运行时卸载完成**：在运行中的 gateway 上（无 marker）实测 remove rc=0、gateway 存活、**`on_unload` 未触发**、旧模块/钩子注册仍驻留在 gateway 进程内。
+- **T1 运行时卸载完成**：宿主执行卸载（`disable` 触发的 gateway `reload-plugins`、显式 `reload-plugins`、或 gateway 重启）→ gateway 内 `on_unload` 执行，插件停掉自有回收线程等运行组件。**T1 才是「插件运行组件零残留」的判定时点**。
+- **承诺统一为**：「磁盘卸载（T0）→ 宿主 reload/重启后运行时卸载（T1）」两步完成；**不承诺 `remove` 返回即运行时零残留**（旧模块驻留属 Hermes v1.1.1 行为，见 M0 #22）。在 T0→T1 之间，插件自身保证不依赖常驻来收尾：子进程/线程均有界（≤60 s 回收线程最迟 T1 `on_unload` 停止，见 §6）；验收/报告在 T1 检查零残留，README 写明用户需在 remove 后让 gateway reload 或重启（`disable`→`enable` 也会触发 reload）。
+- **「零残留」= 插件运行组件零残留（T1 时点）**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。**也不包含 Hermes 宿主自己管理的缓存/锁文件**（F-07）：例如 `<HERMES_HOME>/cache/plugin-update-locks/<plugin>.lock`（0 字节）由宿主 `hermes_cli/plugins_auto_update.py:35-54` `plugin_update_lock()` 经 `_file_lock` 创建，用于 gateway 自动更新 / CLI / Desktop / dashboard 多进程更新互斥，卸载不删、后续更新同 id 复用；插件不擅删，验收只记录其路径与性质——**不得笼统宣称「卸载后 Hermes 文件系统零残留」**。
 
 | 类别 | 位置 | 规则 |
 |---|---|---|
@@ -193,7 +198,7 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 
 ## 12. 风险与规避
 
-接口漂移（白名单 + 零其他 import + CI 校验 + 降级 no-op；上一版同名插件就死于内部 API 漂移）；钩子超时（`pre_verify` 有界 30 s fail-open，同步验证硬超时 20 s 并受 `pre_tool_call` 教训——钩子里不做异常 I/O）；自动执行项目命令的安全边界（§6 安全模型，README 明示非沙箱）；指纹读取与钩子预算（只 stat 小文件）；激活缓存陈旧（主动失效）；卸载残留（不写 `plugin_data`、`on_unload` 回收；**宿主 `cache/plugin-update-locks/<id>.lock` 不属插件残留、不删、验收记录（F-07）**；**运行中 gateway 下 `remove` 不触发 `on_unload`、旧模块驻留至 reload/restart；`--force` 不改 marker 文件**（M0 #22））；多 `pre_verify` 插件先到先得（短消息、可被覆盖）；噪声（Hermes 曾因噪声默认关掉 `verify_on_stop`）。数据层只读耦合属例外 E-1（集中在 `project_binding.py`，变化 → 不激活）；输出与资源：有界采集（256 KB 裸文本、排空防死锁）、摘要 ≤ 4 KB、全局并发 ≤ 2、指纹 ≤ 8 MB；Windows 在 v0.1 不支持自动验证（Job Object 放 M4）；激活缓存 TTL + 主动失效。
+接口漂移（白名单 + 零其他 import + CI 校验 + 降级 no-op；上一版同名插件就死于内部 API 漂移）；钩子超时（`pre_verify` 有界 30 s fail-open，同步验证硬超时 20 s 并受 `pre_tool_call` 教训——钩子里不做异常 I/O）；自动执行项目命令的安全边界（§6 安全模型，README 明示非沙箱）；指纹读取与钩子预算（只 stat 小文件）；激活缓存陈旧（主动失效）；卸载残留（不写 `plugin_data`、`on_unload` 回收；**宿主 `cache/plugin-update-locks/<id>.lock` 不属插件残留、不删、验收记录（F-07）**；**运行中 gateway 下 `remove` 不触发 `on_unload`、旧模块驻留至 reload/restart；`--force` 不改 marker 文件（其后续 profile 拒绝属源码推断、未实测）**（M0 #22））；多 `pre_verify` 插件先到先得（短消息、可被覆盖）；噪声（Hermes 曾因噪声默认关掉 `verify_on_stop`）。数据层只读耦合属例外 E-1（集中在 `project_binding.py`，变化 → 不激活）；输出与资源：有界采集（256 KB 裸文本、排空防死锁）、摘要 ≤ 4 KB、全局并发 ≤ 2、指纹 ≤ 8 MB；Windows 在 v0.1 不支持自动验证（Job Object 放 M4）；激活缓存 TTL + 主动失效。
 
 ## 13. 工程与 CI
 
@@ -367,3 +372,10 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
   - 结论/设计影响：卸载清理承诺中 `on_unload` 在 `remove` 时**不保证**在运行中 gateway 上立即触发（需随后 reload/restart）；验收 #9 的 `on_unload` 行为按「disable → 触发；remove → 需 reload/restart」记录。
 - **文档一致性**：README 两处「已知边界」合并为一节；PLAN §12 补 F-07 宿主更新锁与 #22 结论；REPORT-04 的 R-21 与 F-08 措辞更正并标注清理已批准完成。
 - 版本同步 v1.22（PLAN / DESIGN / README）。
+
+## 32. v1.23 评审修订记录（卸载保证时间点统一）
+
+- **PLAN §3 卸载口径改为两阶段**：T0 磁盘卸载（remove rc=0：目录/元数据/配置消失，但运行中 gateway 的旧模块与 `on_unload` 尚未处理）→ T1 运行时卸载完成（`disable` 触发的 reload / 显式 `reload-plugins` / gateway 重启 → `on_unload` 执行、自有线程/子进程清理）；**零残留判定时点为 T1；不承诺 remove 返回即运行时零残留**。T0→T1 间插件仍有界（回收线程 ≤60 s，最迟 `on_unload` 停止）。PLAN §12、README、DESIGN §1 同步；验收/报告在 T1 检查。
+- **措辞收紧**：`--force` 保留 marker 的后续 profile 影响维持「源码推断、未实测」；无 messaging platform 的 gateway 实验不用于宣称平台适配器 live 行为（U-03 残余保留）；Windows pending-delete 仍未验证。
+- **运行环境纪律**：临时 `HERMES_HOME` 不等于 OS 隔离；后续实验在 NAS 生产环境上只对明确目标做删除/终止/重启（逐项列出路径或 PID，不用可能扩大范围的通配/递归目标），不触碰真实 gateway、系统目录与配置。
+- 版本同步 v1.23（PLAN / DESIGN / README）。
