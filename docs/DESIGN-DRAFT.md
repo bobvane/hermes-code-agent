@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.21）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.21。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.22）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.22。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -265,7 +265,7 @@ config_schema:
 | 6 | `register_system_prompt_section` 渲染函数字段与求值时机 | 读源码 + 实跑 | 明确限制，只靠 `pre_llm_call` |
 | 7 | `pre_llm_call` 每轮触发一次、可返回 `context` | 实跑 | 只靠系统提示段 |
 | 8 | `ctx.post_message` 可用与去重表现 | 实跑 | 改 `pre_llm_call` 提示 |
-| 9 | `ctx.on_unload()` 在 remove/disable 时触发 | 实跑 | 回调自检卸载标志 |
+| 9 | `ctx.on_unload()` 在 remove/disable 时触发（**#22 实测**：`disable` 经网关 reload 立即触发；无 marker 的 `remove` 不立即触发，待 `reload-plugins`/重启；有 marker 时 remove/disable 被拒——见 REPORT-05） | 实跑 | 回调自检卸载标志 |
 | 10 | `register_command` 斜杠命令能拿到 `session_id` | 实跑 | 只保留 CLI 诊断 |
 | 11 | `delegate_task` 子会话的 `project_id` 字段情况 | 实跑查库 | 子会话一律不激活 |
 | 12 | `config_schema` 离线校验规则（扁平 `a.b` 键、dict 类型） | `hermes plugins validate` | 调整键名 |
@@ -278,7 +278,7 @@ config_schema:
 | 19 | 指纹路径安全与存在性：符号链接逃逸、大小写差异、被删/被替换文件、测试配置清单新增/删除（absent↔present） | 单测 + 实跑 | 收紧为拒绝并 `not_run`；存在性变化归 `stale` |
 | 20 | `hermes_sdk`（beta）覆盖所需全部面（`pre_verify`→`ContinueTurn`、`pre_llm_call`→`AddContext`、`system_prompt_section`、`command`、`cli_command`、`skill`、`services.settings`、`host_settings`、`on_cleanup`），且 SDK 钩子仍受同样超时约束 | 读 SDK 源码 + 实跑 | 退回 legacy `register(ctx)` |
 | 21 | `ctx.in_delegated_child()` / `fork_origin` 在子代理中的取值；子代理会话的 `project_id` | 实跑 | 子代理一律不激活 |
-| 22 | `hermes plugins remove` 在 gateway 运行时的拒绝行为与 `--force` | 实跑 | 卸载验收写「先停后卸」 |
+| 22 | `hermes plugins remove` 在 gateway 运行时的拒绝行为与 `--force`（**已通过**：拒绝仅由 `profiles_run_elsewhere/<profile>.json` marker 触发；无 marker 时 remove 成功但 `on_unload` 须待 `reload-plugins`/重启；`disable` 触发 reload+`on_unload`；`--force` 不改 marker——`docs/m0/REPORT-05-GATEWAY-REMOVE.md`） | 实跑（临时 home 内真实 `gateway run`） | 卸载验收写「先停后卸」；记录 `on_unload` 触发条件 |
 | 23 | SDK `ContinueTurn` / `AddContext` 的构造签名与 SDK 钩子超时语义（与 legacy 一致） | 读 `hermes_sdk` 源码 + 实跑 | 退回 legacy，或只用 legacy 写 v0.1 |
 | 24 | `changed_paths` 覆盖范围：删除文件、未跟踪文件、目录级变更 | 实跑记录 | 文档写清覆盖范围，不承诺全工作区 |
 | 25 | 输出有界采集防死锁：测试打 100 MB 日志不卡死、超时仍能杀组、内存不涨 | 实跑 | 调整缓冲/排空策略 |
@@ -347,3 +347,4 @@ config_schema:
 > 修订（v1.20）：F-06 采纳方案 1——全部配置键改**单段名**（`workflow_enabled`、`workflow_level`、`autotest_enabled`、`autotest_commands`、`autotest_timeout_seconds`、`autotest_max_repair_rounds`、`advisor_enabled`）；`autotest_commands` 仍为 dict 值；写明 `choices` 非校验、`secret` 仅 str、`validate shape` ≠ 配置值通过。
 
 > 修订（v1.21）：#13 通过；F-07 宿主更新锁不列入插件卸载残留、验收记录不宣称零残留；F-08 首次 enable 会装默认插件/依赖（运维条件，区分三件事）；U-03 只证明无 gateway 场景，运行中 gateway 行为归 #22 待测。
+> 修订（v1.22）：#22 通过——remove/disable 的拒绝由 `profiles_run_elsewhere/<profile>.json` marker 决定而非 gateway 运行本身；无 marker 的 remove 成功但不立即触发 `on_unload`（旧模块驻留，需 reload/重启）；`disable` 触发网关 reload 并 `on_unload`；`--force` 不改 marker。
