@@ -26,7 +26,7 @@
 - **残留（唯一）**：`<T>/home/cache/plugin-update-locks/m0-inst.lock`（0 字节）。
 - 已清除：`plugins/m0-inst/` 树（含 `.git`）、`.install-metadata.json` 条目、`.install-metadata.json.lock`（存在但为空）、`config.yaml` 的 `enabled/disabled/entries.m0-inst`。
 - 探针未创建 `plugin-data/`（其 `ctx.set_config` 写入 `config.yaml` 的 `settings`）；临时 home 的 `plugin-data/hermes-mobile-push` 来自默认插件安装，与探针无关。
-- gateway 约束：临时 home 无 gateway 运行时 `disable` 与 `remove` 均成功，**POSIX 上卸载不要求先停 gateway**；`disable/enable` 会尝试通知在跑的 gateway 重载（`hermes_cli/plugins_activation.py:195-226`：`reload_gateway_plugins`，未应答则提示重启）；`remove` 直接删树，Windows 上若文件被运行中进程占用，则把树移到 `<HERMES_HOME>/cache/plugin-pending-delete` 并在下次启动清理（`hermes_cli/plugins_cmd_remove.py:53-76`）。
+- gateway 约束：临时 home **无运行中 gateway** 时 `disable` 与 `remove` 均成功——这只证明「无 gateway 时 POSIX 可执行」，**不能证明有运行中 gateway 时无需先停**（见 U-03 更正）；`disable/enable` 会尝试通知在跑的 gateway 重载（`hermes_cli/plugins_activation.py:195-226`：`reload_gateway_plugins`，未应答则提示重启）；`remove` 直接删树，Windows 上若文件被运行中进程占用，则把树移到 `<HERMES_HOME>/cache/plugin-pending-delete` 并在下次启动清理（`hermes_cli/plugins_cmd_remove.py:53-76`）。
 - **未验证（U-03）**：有真实 gateway 正在服务时的 live reload / `on_unload` 表现、Windows 占用树的 pending-delete 路径（本机 POSIX；本项无 gateway 实跑）。
 
 ## R-21 清理与真实环境复核
@@ -40,3 +40,11 @@
 - **M0 #13：通过**（安装/enable/doctor/validate/disable/remove 实际行为与残留清单已实测）。
 - 发现待评审：F-07 建议把「卸载后残留 `cache/plugin-update-locks/<id>.lock`（0 字节/无清）」写进验收口径（卸载清理承诺明确不负责该文件，或向 Hermes 报告）；F-08 `enable` 会顺带下载/安装默认插件与依赖，**首次 enable 在无外网时失败或很慢**（需代理），应记录为已知运维条件；U-03 有 gateway 时的 live 行为待（若你批准）补测。
 - 按授权边界在此停止；F-06 单段键名已按评审写入 PLAN/DESIGN/README v1.20（`docs/PLAN.md` §29、DESIGN §7）。
+
+
+## 评审后补充（v1.21）
+
+1. **U-03 措辞更正**：原句「POSIX 上卸载不要求先停 gateway」超出证据。本轮无运行中 gateway，仅证明无 gateway 时 disable/remove 成功；有运行中 gateway 时是否拒绝 remove、是否触发 `on_unload`、旧模块是否驻留、`--force` 行为，均**未验证**，以 M0 #22 为准待授权实测。
+2. **F-07 源码补充**：`cache/plugin-update-locks/<plugin>.lock` 由 `hermes_cli/plugins_auto_update.py:35-54` 的 `plugin_update_lock()` 通过 `auth._file_lock` 创建，供 gateway auto-apply / CLI update / Desktop / dashboard 多进程更新互斥（`_LOCK_WAIT_SECONDS` 忙时抛 `PluginOperationError`）。未在源码中找到删除该锁文件的逻辑；后续 update 同 id 复用同一路径。插件卸载不删它；验收记录路径+性质，不宣称文件系统零残留。
+3. **F-08 归类**：`enable` 触发依赖同步 + 默认插件安装属 Hermes 运维条件（区分插件自身 install/enable、首次默认插件安装、依赖同步三件事）。
+4. **/home 误建项清理（已获用户批准并执行）**：清理前逐项核对 14 项均为 `root:root`、创建时间 Dec 26 18:25–18:28，`/home/plugins` 为空目录，`/home/bobvane`（bobvane:Users, Dec 16）与 `/home/yjuan`（Nov 19 2025）为原有目录。仅删除清单中 14 项（无通配符）。清理后 `ls -la /home` 仅余 `bobvane`、`yjuan` 两项，复查 14 项均不存在。真实 `/vol1/hermes` 未触碰。

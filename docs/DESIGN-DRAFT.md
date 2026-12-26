@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.20）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.20。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.21）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.21。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -269,7 +269,7 @@ config_schema:
 | 10 | `register_command` 斜杠命令能拿到 `session_id` | 实跑 | 只保留 CLI 诊断 |
 | 11 | `delegate_task` 子会话的 `project_id` 字段情况 | 实跑查库 | 子会话一律不激活 |
 | 12 | `config_schema` 离线校验规则（扁平 `a.b` 键、dict 类型） | `hermes plugins validate` | 调整键名 |
-| 13 | 安装/卸载基线：install → doctor/validate → remove 残留清单 | 实跑 | 更新验收口径 |
+| 13 | 安装/卸载基线：install → doctor/validate → remove 残留清单（**已通过**：唯一残留宿主锁 `cache/plugin-update-locks/<id>.lock`，非插件组件；F-07/F-08 见 PLAN §6/§9） | 实跑（`docs/m0/REPORT-04-INSTALL-UNINSTALL.md`） | 更新验收口径 |
 | 14 | `register_skill` 在会话中可被模型发现并使用 | 实跑 | 改注入方式 |
 | 15 | Hermes 版本兼容矩阵（最低/最高） | CI | 收紧 `requires_hermes` |
 | 16 | AGENTS.md 原生注入：目录链、注入时机/顺序、子代理是否继承、cwd≠项目根时的行为（`--in DIR`） | 读 `prompt_builder.py` + 实跑 | 插件在系统提示段补读 `<primary_path>/AGENTS.md` |
@@ -345,3 +345,5 @@ config_schema:
 > 修订（v1.19）：F-05 补两缺口——单飞锁由 M3 closer 入口获取/finally 释放并覆盖整个回调（M2 只断言 lease）、预算 ≤0 → `not_run(budget_insufficient)` 不启动；F-05 验收拆正常预算/异常滞留两场景。
 
 > 修订（v1.20）：F-06 采纳方案 1——全部配置键改**单段名**（`workflow_enabled`、`workflow_level`、`autotest_enabled`、`autotest_commands`、`autotest_timeout_seconds`、`autotest_max_repair_rounds`、`advisor_enabled`）；`autotest_commands` 仍为 dict 值；写明 `choices` 非校验、`secret` 仅 str、`validate shape` ≠ 配置值通过。
+
+> 修订（v1.21）：#13 通过；F-07 宿主更新锁不列入插件卸载残留、验收记录不宣称零残留；F-08 首次 enable 会装默认插件/依赖（运维条件，区分三件事）；U-03 只证明无 gateway 场景，运行中 gateway 行为归 #22 待测。

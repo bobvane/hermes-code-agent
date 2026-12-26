@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.20）
+# hermes-code-agent 开发计划（v1.21）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -43,7 +43,7 @@
 
 ## 3. 状态边界与「卸载零残留」的定义
 
-**卸载保证的口径（定死）**：「零残留」= **插件运行组件零残留**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。
+**卸载保证的口径（定死）**：「零残留」= **插件运行组件零残留**——插件目录、`plugin-data/`、插件起的线程/子进程、以及它对 Hermes 配置/数据的一切改动全部消失；**不包含**项目里由模型按规则集写入的 `.hermes/code-agent/*.md` 与 `docs/` 等**用户项目文档**（它们是项目数据，不算插件残留，卸载不删；要完全还原项目目录由用户自己删即可）。**也不包含 Hermes 宿主自己管理的缓存/锁文件**（F-07）：例如 `<HERMES_HOME>/cache/plugin-update-locks/<plugin>.lock`（0 字节）由宿主 `hermes_cli/plugins_auto_update.py:35-54` `plugin_update_lock()` 经 `_file_lock` 创建，用于 gateway 自动更新 / CLI / Desktop / dashboard 多进程更新互斥，卸载不删、后续更新同 id 复用；插件不擅删，验收只记录其路径与性质——**不得笼统宣称「卸载后 Hermes 文件系统零残留」**。
 
 | 类别 | 位置 | 规则 |
 |---|---|---|
@@ -96,6 +96,7 @@
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
 - **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**状态区分（v1.18 起 F-04）**：`skipped/not_applicable`（未激活、autotest 关闭、`attempt > max_repair_rounds`、未配置命令 `no_command`）只记诊断、不当作未验证；**Hermes 的 `coding` 标志降为参考信号，不再作为门控**（不因 `coding=false` 跳过；激活仍严格按 §5 项目归属铁律）——M0 #1/#2 实测 `coding` 依赖宿主工作区识别（需项目标记/代码文件、cwd 非 `$HOME`/`TMPDIR`、`TERMINAL_CWD` 指向），会把文档型仓库等静默漏掉；`not_run` 只用于「本应验证但无法执行/结果不可信」：`busy`、`platform_unsupported`、`backend_unsupported`、`fingerprint_unavailable`、`config_invalid`、`internal_error`、`cleanup_incomplete`。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
 - **异常边界**：整个 `pre_verify` 外层捕获所有 `Exception`（`Popen`、输出采集线程、`reap_group`、`fingerprint`、`post_message` 等任何未预期异常），不得冒泡影响 Hermes 回合或对话；`Popen` 启动失败归 `fail(spawn_error)`，执行器内部异常归 `not_run(internal_error)` 并按状态表尝试当轮可见提示；清理失败/超时记 `cleanup_incomplete` 且不抛异常；所有分类与注入测试见 DESIGN-DRAFT §4 与 M0 清单 #33。
+- **已知运维条件（F-08，M0 #13 实测）**：`hermes plugins enable <id>` 不只是启用——它还会做 Python 依赖同步并可能下载/安装**默认插件**（实测临时 home 首次 enable 用时 ~78 s，自动装了 google / hermes-mobile-app-connector / qqbot / weixin；`plugins install` 本身也会做依赖同步，未设代理时 `tls handshake eof` 失败，经 `192.168.2.5:7893` 代理成功）。因此验收与运维说明必须区分三件事：① 插件自身 install/enable；② Hermes 首次初始化的默认插件安装；③ 插件依赖同步（`--no-deps` 可跳过同意但安装不启用）。无外网环境下首次启用会失败/很慢，属 Hermes 已知条件，不算本插件缺陷。
 - **安全模型（写进 README，不夸大）**：跑测试就是在执行项目里（可能由模型刚写）的代码；子进程用 **argv 参数列表、不经 shell**；最小环境变量白名单为 `PATH`、`LANG`、`LC_ALL`、`VIRTUAL_ENV`，每次验证创建**临时 `HOME`/`TMPDIR`** 只传给子进程（不继承宿主 `HOME`、`PYTHONPATH`、`PYTHONHOME`、`LD_*` 等）；`PATH` 仍决定同名可执行文件，启动前用 `shutil.which` 解析 `argv[0]` 并在诊断记录；按名称剥离 `*_API_KEY`/`*_TOKEN`/`*_SECRET` 只是最小化暴露，**不是完整凭据隔离**（可能遗漏其他敏感变量）。**这不是沙箱**——挡不住读项目文件/写项目外文件/访问网络/执行项目代码；只跑用户显式为该项目授权的命令；非 `local` 终端后端不跑；超时杀进程组；`autotest_commands` 与任何命令都走**同一个**命令校验与执行入口。
 - 后台/异步执行、`transform_tool_result`、`post_tool_call` 触发等全部推迟到 v0.2，是否引入由 M0 实测（钩子能否安全阻塞 ~20 s、worker 槽复用风险）决定。
 
@@ -158,6 +159,8 @@
 - [ ] 滚动尾缓冲：100 MB 日志下摘要头部 10 行 + **真正最后 30 行**，内存占用 ≤ 256 KB 预算。
 - [ ] 临时目录生命周期：完整回收即删除；回收不完整保留并登记重试；`on_cleanup`/`on_unload` 重试；删除失败只记 `tmp_cleanup_failed`，`pass` 不变 `fail`。
 - [ ] M0 报告按 A/B/C/D 分类给出结论（A 全部通过、C 全部通过或明确砍掉 auto-test、B 每项写明退路），不允许「有退路但无结论」。
+- [ ] **F-07**：卸载验收清单写明插件组件（目录、`.install-metadata.json` 条目、`config.yaml` 的 enabled/disabled/entries）均已清除，并**记录**宿主锁 `cache/plugin-update-locks/<id>.lock` 作为非插件残留（不要求删除、不宣称绝对零残留）。
+- [ ] **F-08**：区分「插件 install/enable」「Hermes 首次默认插件安装」「依赖同步」三者，并记录无外网时首次 enable 失败/慢的现象。
 - [ ] **F-04**：`coding=false` 但项目已绑定 → 仍执行自动验证（若启用且配置了命令）；`coding` 只出现在诊断里作参考。
 - [ ] **F-05（两个独立场景）**：① **正常预算**：插件 `deadline = min(timeout_seconds, hook_callback_timeout−5 s)` 先于宿主超时到期 → 插件主动结束子进程、回收进程组、释放锁，**在宿主放弃等待之前完成清理**（不出现宿主超时）；② **异常滞留**：人为让回调在子进程清理之后仍滞留（测试用 sleep/barrier）→ 锁**不提前释放**，同一项目下一次回调得到 `not_run(busy)`；另测 `hook_callback_timeout ≤ 5 s` → 不启动子进程、`not_run(budget_insufficient)`。
 
@@ -343,3 +346,13 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - 明确三条限制并保留：**`choices` 只是 UI 下拉不是校验**；**`secret` 只按 `str` 校验**（非秘密保护）；**`hermes plugins validate` 的 shape valid 只证明清单形状，不等于用户配置值通过**（加载期仅 warning 不阻断，插件自校验）。
 - **M0 #12：通过**（F-06 作为其发现 → 已按评审裁决落实）；#1/#2 记为「通过（非端到端，U-01 保留）」；F-05 设计修订通过、运行时待验证。
 - 本轮只落实文档；未开 #13 之前不启动新实验。
+
+
+## 30. v1.21 修订记录（#13 通过 + F-07/F-08/U-03 状态更正）
+
+- **M0 #13 通过**（`docs/m0/REPORT-04-INSTALL-UNINSTALL.md`）：install→enable→doctor→validate→disable→remove 实测；唯一残留 `cache/plugin-update-locks/<id>.lock`。
+- **F-07（验收口径）**：卸载保证不含 Hermes 宿主锁文件——`cache/plugin-update-locks/<plugin>.lock` 由宿主 `plugin_update_lock()`（`plugins_auto_update.py:35-54`，`_file_lock`）创建/管理，供多进程更新互斥，卸载不删、后续更新复用；插件不删它；验收只记录路径与性质，**不宣称 Hermes 文件系统零残留**。（源码只读确认；「后续更新是否清理复用」以同函数每次更新重新进入为准，未实跑更新流程。）
+- **F-08（运维条件）**：`enable` 会触发依赖同步并可能下载默认插件（实测 ~78 s + 4 个默认插件；无代理时依赖下载 `tls handshake eof` 失败）；归为 Hermes 已知运维条件，验收区分「插件自身 install/enable / 首次默认插件安装 / 依赖同步」三件事。
+- **U-03 措辞更正**：本轮无运行中 gateway，**只证明无 gateway 时 POSIX 的 disable/remove 可成功**；运行中 gateway 时是否需先停、是否拒绝 remove、`--force`、是否触发 `on_unload`、旧模块是否驻留，**均未验证（保留 U-03）**；Windows pending-delete 同样未实跑。运行中 gateway 的行为以 M0 #22 为准，待授权实测。
+- `/home` 误建 14 项已按用户批准的可枚举清单定向删除（保留 `/home/bobvane`、`/home/yjuan`）；清理后 `/home` 仅余这两项。
+- 版本号同步 v1.21（PLAN / DESIGN / README）。
