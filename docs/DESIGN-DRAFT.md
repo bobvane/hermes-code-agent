@@ -1,6 +1,6 @@
 # hermes-code-agent 设计草稿（M0 后定稿）
 
-> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.18）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.18。M0 核实后本文才定稿。
+> 状态：调研阶段草稿（已按 Hermes v1.1.1 复核，对应 PLAN v1.19）。只写实现层细节；产品定位、约束、里程碑、验收口径见 `docs/PLAN.md` v1.19。M0 核实后本文才定稿。
 
 ## 1. 模块
 
@@ -61,19 +61,22 @@ v0.1 **不注册** `post_tool_call`、`pre_tool_call`、`transform_tool_result`�
 
 ```
 # ===== M2: verifier（纯产出：不形成 hook 指令、不发通知、不重试） =====
-def execute_verification(session_id, project_id, slug, primary_path, attempt, changed_paths) -> Outcome:
+def execute_verification(session_id, project_id, slug, primary_path, attempt, changed_paths, lease) -> Outcome:
   # F-04: coding（宿主工作区识别）不参与门控，仅由调用方记录为诊断参考
-  # 异常边界覆盖整个函数：从第一行到 release_slot 都在 try 内；任何内部异常都转 Outcome，不外抛
-  slot = False; tmp = None
+  # F-05: 项目单飞锁由 M3 closer 在回调入口获取并在 finally 释放；M2 只断言 lease 有效，不自己拿锁
+  # 异常边界覆盖整个函数：任何内部异常都转 Outcome，不外抛
+  assert lease.held and lease.project_id == project_id
+  tmp = None
   try:
-    deadline = now() + min(timeout_seconds, hook_budget - 5)
+    hook_timeout = read_config("plugins.hook_callback_timeout", default=30)
+    budget = min(timeout_seconds, hook_timeout - 5)
+    if budget <= 0: return Outcome("not_run", "budget_insufficient")   # hook_callback_timeout<=5s 等
+    deadline = now() + budget
     match = resolve_command(project_id, slug, primary_path)   # OK | ABSENT | INVALID
     if match.kind == ABSENT:  return Outcome("skipped", "no_command")
     if match.kind == INVALID: return Outcome("not_run", "config_invalid", detail=match.reason)
     if backend != local:      return Outcome("not_run", "backend_unsupported")
     if platform != POSIX:     return Outcome("not_run", "platform_unsupported")
-    if not acquire_slot(project_id): return Outcome("not_run", "busy")
-    slot = True
     try:
       snap1 = fingerprint(project_id, changed_paths, budget=2s)
       if snap1 is UNAVAILABLE: return Outcome("not_run", "fingerprint_unavailable")
@@ -113,10 +116,6 @@ def execute_verification(session_id, project_id, slug, primary_path, attempt, ch
         safe_finish_tmp(tmp, Reap(incomplete=True, error="aborted"))
   except Exception:
     log_exception(); return Outcome("not_run", "internal_error")
-  finally:
-    if slot:
-      try: release_slot(project_id)
-      except Exception: pass
 
 # ===== M3: closer（唯一产生 hook 返回/当轮通知/重试策略的地方） =====
 def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
@@ -126,8 +125,14 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
       record_skipped("not_active_or_disabled"); return None
     if attempt > max_repair_rounds:
       record_skipped("attempt_exhausted"); return None
-    out = execute_verification(...)          # M2；M2 自身不会返回 continue/通知
-    record(out)                              # 进程内最近结果（重启不保证可查）
+    lease = try_acquire_project_lock(project_id)   # 整个回调的单飞锁（入口拿，finally 放）
+    if lease is None:
+      out = Outcome("not_run", "busy"); record(out); return notify_unverified(out)
+    try:
+      out = execute_verification(..., lease=lease)  # M2；M2 自身不会返回 continue/通知
+      record(out)                              # 进程内最近结果（重启不保证可查）
+    finally:
+      release_project_lock(lease)              # 只在 M2 返回且其内部清理全部完成后释放（滞留回调持有锁不放）
     if out.status in ("skipped", "pass"): return None
     if out.status == "fail":                 # spawn_error / non_zero
       return continue_msg(out.continue_message())
@@ -146,7 +151,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
     except Exception: return None
 ```
 
-**F-05（钩子超时 ≠ 回调被终止，硬约束）**：Hermes 对 `pre_verify` 超时只是放弃等待并 fail-open（worker 不 join、不取消）；被放弃的回调线程可能继续跑完。因此：① 子进程生命周期只由插件自己的 `deadline`（`min(timeout_seconds, hook_callback_timeout − 5 s)`，`hook_callback_timeout` 读自配置）与 `safe_reap` 管理，**绝不指望宿主超时替我们清理**；② **项目单飞锁覆盖整个回调（从进入到清理完成）**；若上一回调被放弃后仍在运行，新回调拿不到锁 → `not_run(busy)`（不并发操作同一项目、不并发跑两个测试）；③ 回调超时后才完成的工作只由插件自己的有界回收（`LeaderRecord` 线程）处理。M0 R-09 实测见 `docs/m0/REPORT-02-PREVERIFY.md`。
+**F-05（钩子超时 ≠ 回调被终止，硬约束）**：Hermes 对 `pre_verify` 超时只是放弃等待并 fail-open（worker 不 join、不取消）；被放弃的回调线程可能继续跑完。因此：① 子进程生命周期只由插件自己的 `deadline`（`min(timeout_seconds, hook_callback_timeout − 5 s)`，`hook_callback_timeout` 读自配置）与 `safe_reap` 管理，**绝不指望宿主超时替我们清理**；② **项目单飞锁由 M3 `closer` 在回调入口获取、`finally` 释放，覆盖整个回调**（解析 → M2 执行 → 回收 → 临时目录）；M2 只接收 `lease` 并断言，不自己拿锁；若上一回调被放弃后仍在运行，新回调拿不到锁 → `not_run(busy)`；**若 `hook_callback_timeout − 5 s ≤ 0` → 不启动子进程，`not_run(budget_insufficient)`**；③ 回调超时后才完成的工作只由插件自己的有界回收（`LeaderRecord` 线程）处理。M0 R-09 实测见 `docs/m0/REPORT-02-PREVERIFY.md`。
 
 **当轮可见提示**：`stale`/`not_run` 时调用 `ctx.post_message`（SDK：`ctx.session.post`）发一条短提示「自动验证未完成（原因：…），本次未验证」；`/code-agent status` 显示最近结果与原因；状态只在当前插件进程内保留（重启不保证可查）。`post_message` 在钩子线程不可用时按 PLAN §6 退路处理。
 
@@ -201,6 +206,7 @@ def on_pre_verify(session_id, coding, attempt, changed_paths, ...):
 | `stale` | 测试前后指纹不一致（含配置新增/删除） | 否 | 当轮 `post_message` 标 `stale` + 诊断显示 |
 | `not_run` | 本应验证但 busy/非 local 后端/Windows/指纹不可用/配置无效/内部异常/清理不完整 | 否 | 当轮 `post_message` 标未验证与原因（或 M0 退路）+ 诊断显示 |
 | `skipped` | 未激活/关闭/轮数耗尽/未配置命令（不需要执行验证；**`coding=false` 不再触发 skipped**，只记诊断参考） | 否 | 只记诊断，不当作未验证、不发未验证提示 |
+| `not_run(budget_insufficient)` | `hook_callback_timeout − 5 s ≤ 0` 或可用预算 ≤0（不启动子进程） | 否 | 当轮 `post_message` + 诊断 |
 
 ## 5. advisor.py / cli.py
 
@@ -319,3 +325,5 @@ Hermes 原生已将项目上下文文件注入系统提示（v1.1.1 `agent/promp
 > 修订（v1.17）：待回收 leader 改为 `LeaderRecord` 状态机 + 唯一入口 `try_reap()`（全局锁、幂等、`ECHILD → lost(reaped_elsewhere)` 不算失败）；容量 4 超限标 `tracking=deferred` 按 FIFO 补位，60 s 无位 → `abandoned(capacity)`；**最终回收保证改准确**——仅插件进程存活期间有保证，提前 `on_unload`/`on_cleanup` 若仍有 `pending` → 记 `leader_reap_on_unload_unresolved`，属已知边界（不再只说「超 60 s 才可能遗留」）；#50 扩为 5 个独立场景（含提前卸载、并发、容量）。
 
 > 修订（v1.18）：F-04 `coding` 降为参考信号、不作激活/自动验证门控；F-05 钩子超时不取消回调，子进程与单飞锁完全由插件自管（deadline 读取配置 `hook_callback_timeout`）。
+
+> 修订（v1.19）：F-05 补两缺口——单飞锁由 M3 closer 入口获取/finally 释放并覆盖整个回调（M2 只断言 lease）、预算 ≤0 → `not_run(budget_insufficient)` 不启动；F-05 验收拆正常预算/异常滞留两场景。

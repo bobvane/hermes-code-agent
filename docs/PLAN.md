@@ -1,4 +1,4 @@
-# hermes-code-agent 开发计划（v1.18）
+# hermes-code-agent 开发计划（v1.19）
 
 > 状态：**调研阶段**（已吸收多轮外部评审 + 已按 Hermes v1.1.1 复核），尚未编码。**目标基线：Hermes v1.1.1。**本文只写**定位、约束、原则、决策、里程碑与验收口径**；实现细节在 `docs/DESIGN-DRAFT.md`，M0 核实后再定稿。
 
@@ -91,7 +91,7 @@
 - **滚动尾缓冲（有界）**：头部缓冲（前 10 行，≤64 KB，写满即停）与尾部环形缓冲（`deque` 始终保留**最近 30 行**、≤64 KB、单行先截 8 KB）合计在 256 KB 预算内；超限时中间输出**继续读出丢弃**，但滚动尾持续更新，所以摘要里的「尾 30 行」是程序**真正的最后 30 行**（未超限时输出全部）。
 - **临时目录生命周期（HOME/TMPDIR）**：每次验证 `tempfile.mkdtemp(prefix="hermes-code-agent-")`，内含 `home/`、`tmp/`，仅经 env 传给本次子进程。`finish_run_tmp`：**回收完整** → `shutil.rmtree`；**回收不完整** → 本次**不删**；**只要目录仍存在（回收不完整，或回收完整但 rmtree 失败）就登记到进程内「待清理临时目录」**。之后每次验证结束与 `on_cleanup`/`on_unload` 重试删除（先确认该路径下无本插件登记的子进程）。删除/登记失败只记 `tmp_cleanup_failed` 诊断，**不把 `pass` 改成 `fail`**。登记列表随进程退出丢失（极端崩溃残留交给系统临时目录；文档写明 best-effort）。
 - **判定优先级 = 实现顺序**：`fail(spawn_error) > timeout > not_run(fingerprint_unavailable，仅当 snap2 不可用且无更高优先级原因) > stale > fail(non_zero) > not_run(cleanup_incomplete) > pass`；**算完 snap2 不可用时不得提前返回**（否则会盖掉 spawn_error / timeout）。
-- **钩子超时 ≠ 回调被终止（F-05，硬约束）**：Hermes 对 `pre_verify` 超时只是**放弃等待并 fail-open**（worker 不 join、不取消）；被放弃的回调线程可能继续运行。因此：① 插件绝不能依赖宿主超时来清理自己的子进程——验证子进程的生命周期只由插件自己的 `deadline`/`safe_reap` 管理，`deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`（`hook_callback_timeout` 从配置读取，而不是假设 30 s）；② **同一项目单飞锁必须覆盖整个回调（含子进程执行与清理）**，若上一次被放弃的回调仍在运行，下一次回调直接 `not_run(busy)`，不得并发操作同一项目；③ 回调返回后留下的任何工作只能由插件拥有的有界回收（如 F-05 的 `LeaderRecord` 回收线程）完成，不得假设宿主会收尾。M0 #1/#2（R-09）实测：`hook_callback_timeout=1` + `sleep(3)` → 调用方 1.001 s 返回 `None` 并记 `timed out … skipping`，回调线程仍会跑完。
+- **钩子超时 ≠ 回调被终止（F-05，硬约束）**：Hermes 对 `pre_verify` 超时只是**放弃等待并 fail-open**（worker 不 join、不取消）；被放弃的回调线程可能继续运行。因此：① 插件绝不能依赖宿主超时来清理自己的子进程——验证子进程的生命周期只由插件自己的 `deadline`/`safe_reap` 管理，`deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`（`hook_callback_timeout` 从配置读取，而不是假设 30 s）；**若 `hook_callback_timeout − 5 s ≤ 0`（用户把超时设成 ≤5 s）或算出的预算 ≤0 → 不启动子进程，直接 `not_run(budget_insufficient)` 并记诊断/当轮提示**（绝不让 0/负数预算进入执行流程）；② **同一项目单飞锁由 M3 策略层（closer）在回调入口获取、在清理全部完成后 `finally` 释放，覆盖整个回调**（含命令解析、M2 执行、子进程回收、临时目录处理）；M2 纯执行层不自己拿锁（由 closer 传入已持有的 lease 并断言）；若上一次被放弃的回调仍在运行（锁未释放），下一次回调直接 `not_run(busy)`，不得并发操作同一项目；③ 回调返回后留下的任何工作只能由插件拥有的有界回收（如 F-05 的 `LeaderRecord` 回收线程）完成，不得假设宿主会收尾。M0 #1/#2（R-09）实测：`hook_callback_timeout=1` + `sleep(3)` → 调用方 1.001 s 返回 `None` 并记 `timed out … skipping`，回调线程仍会跑完。
 - **异常处理器自身不得再抛**：最外层 `except` 内 `log_exception()`、`safe_cleanup()`、`not_run_and_notify()` 各自再包 `try/except`，最坏只 `return None`。**M2 的 `execute_verification()` 异常边界覆盖整个函数**（含 `now()`、`resolve_command()`、`acquire_slot()` 与 `finally` 里的 `release_slot()`）；`Popen` 启动失败时 `pid` 未赋值 → **不得调用 `reap_group`**，仍返回 `fail(spawn_error)`。**`reap_group`/`finish_run_tmp` 的异常各自在内部消化**（`safe_reap(handle)` → `Reap(incomplete=True)`，不覆盖 timeout/spawn_error；`safe_finish_tmp()` → 只记 `tmp_cleanup_failed`，不改 `pass`），不得落到最外层变成 `internal_error`。**PGID 有效性不变量（硬性）**：**只有 `safe_reap()` 回收 leader**；`run_argv()` 禁用任何会回收 leader 的等待（`Popen.wait/poll/communicate`、`os.waitpid`），只能用 `os.waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)` 观察退出（leader 保持 zombie，PID/PGID 不被复用），因此进入 `safe_reap()` 时首次 `killpg` 前 PGID 一定有效；平台无 `waitid` → 判 `platform_unsupported`，**不得**退回「先 wait 再 killpg」。**唯一规范清理顺序**（`safe_reap`，全文档只此一套）：`killpg(pgid, SIGKILL)` → 循环 `waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)` 观察退出 + **非 zombie 成员探测**（Linux `/proc`、macOS `ps`；**不用 `killpg(pgid, 0)`**，zombie leader 会使其恒成功）发现成员则再杀（≤2 s）→ 最后 `waitpid(pid, WNOHANG)`；返回 0（leader 仍存活）→ `leader_unreaped=True`、登记 `LeaderRecord` + 有界后台回收线程（≤60 s），所有入口经唯一 `try_reap()`（锁 + 幂等）重试，永不阻塞 → **回收后绝不再 `killpg`**；无 `waitid` 的平台判 `platform_unsupported`（**不**退回先 wait 再 killpg 或 best-effort）。**`RunHandle` 强引用 `Popen` 对象直到 `safe_reap` 完成**（防止 `Popen.__del__`/`subprocess._cleanup` 提前回收 leader；实测不行则改 `posix_spawn`/`fork`）。**`safe_reap(handle)` 的终止语义**：只要 `pid` 存在——**不管子进程已退出、仍在运行、已退出未回收（zombie 且同组有子进程），还是 `run_argv` 中途抛错**——都必须主动 `killpg(SIGKILL)` 整个进程组 + 扫描同组残留（`waitid(WNOWAIT)` 窗口）+ 回收 leader，≤2 s；**不允许只等待/回收已退出进程而留下仍在运行的测试进程**；清理不完整时临时目录不删并登记重试。**`RunHandle`** 在 `Popen` 成功瞬间写入 `pid/pgid`（不依赖 `run_argv` 返回值）；`run_argv` 在返回前抛错时 `res is None`，照常 `safe_reap(handle)` + `safe_finish_tmp()` 并返回 `not_run(internal_error)`；所有兜底路径统一走 `safe_finish_tmp()`。
 - **平台**：v0.1 同步自动验证**只支持 POSIX（Linux/macOS）**（`start_new_session=True` + 超时 `killpg(SIGKILL)` 杀整组）；**Windows 在 v0.1 明确不支持自动验证**（`not_run`，原因 `platform_unsupported`），Job Object 进程树回收放 M4——不做「只杀父进程当完整清理」。
 - **状态不许被改写**：`fail`/`timeout`/`stale`/`not_run` 任何情况下不得转成 `pass` 或隐藏。**状态区分（v1.18 起 F-04）**：`skipped/not_applicable`（未激活、autotest 关闭、`attempt > max_repair_rounds`、未配置命令 `no_command`）只记诊断、不当作未验证；**Hermes 的 `coding` 标志降为参考信号，不再作为门控**（不因 `coding=false` 跳过；激活仍严格按 §5 项目归属铁律）——M0 #1/#2 实测 `coding` 依赖宿主工作区识别（需项目标记/代码文件、cwd 非 `$HOME`/`TMPDIR`、`TERMINAL_CWD` 指向），会把文档型仓库等静默漏掉；`not_run` 只用于「本应验证但无法执行/结果不可信」：`busy`、`platform_unsupported`、`backend_unsupported`、`fingerprint_unavailable`、`config_invalid`、`internal_error`、`cleanup_incomplete`。**当轮可见**：出现 `stale`/`not_run` 时，插件当场用 `ctx.post_message`（SDK：`ctx.session.post`）向当前会话发一条短提示「自动验证未完成（原因：stale/not_run/…），本次未验证」——不靠下一轮；`/code-agent status` 同时显示最近结果。若 M0 发现钩子线程里 `post_message` 不可用，则退路是 `pre_verify` 返回 `continue` 让模型在回复中注明「未验证」（仅在 `max_repair_rounds` 未耗尽时），仍不行则文档如实说明只在诊断可见。**状态只在当前插件进程生命周期内保留**，重启/重载后不保证可查（不承诺跨重启持久化）。
@@ -159,7 +159,7 @@
 - [ ] 临时目录生命周期：完整回收即删除；回收不完整保留并登记重试；`on_cleanup`/`on_unload` 重试；删除失败只记 `tmp_cleanup_failed`，`pass` 不变 `fail`。
 - [ ] M0 报告按 A/B/C/D 分类给出结论（A 全部通过、C 全部通过或明确砍掉 auto-test、B 每项写明退路），不允许「有退路但无结论」。
 - [ ] **F-04**：`coding=false` 但项目已绑定 → 仍执行自动验证（若启用且配置了命令）；`coding` 只出现在诊断里作参考。
-- [ ] **F-05**：宿主超时放弃回调时——插件自己的 `deadline` 仍先/同时杀掉子进程并回收；被放弃回调仍在运行时下一次回调 `not_run(busy)`（项目单飞锁覆盖整个回调）；不依赖宿主清理。
+- [ ] **F-05（两个独立场景）**：① **正常预算**：插件 `deadline = min(timeout_seconds, hook_callback_timeout−5 s)` 先于宿主超时到期 → 插件主动结束子进程、回收进程组、释放锁，**在宿主放弃等待之前完成清理**（不出现宿主超时）；② **异常滞留**：人为让回调在子进程清理之后仍滞留（测试用 sleep/barrier）→ 锁**不提前释放**，同一项目下一次回调得到 `not_run(busy)`；另测 `hook_callback_timeout ≤ 5 s` → 不启动子进程、`not_run(budget_insufficient)`。
 
 其余验收沿用 v1.0（激活、纪律三档、`attempt` 从 0 起算、状态语义、脱敏截断、环境变量过滤、故障注入、LRU/TTL、卸载验收、钩子耗时）。
 
@@ -234,7 +234,7 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - **P1 异常处理器二次故障**：`log_exception`/`safe_cleanup`/`not_run_and_notify` 各自 `try/except`，最坏只 `return None`；列入验收与 M0。
 - **P1 判定优先级与顺序不一致**：伪代码改为「算完 snap2 不可用不提前返回」，按 `spawn_error > timeout > not_run(fingerprint_unavailable) > stale > non_zero > cleanup_incomplete > pass` 判定；验收加注入用例。
 - **P1 E-1 备用方案审批范围**：新增独立行 **E-1b**（只读 sqlite `state.db` 会话行，待批准）；M0 #3 注明「仅技术可行性、不得视为已授权」，退路写在 M0 不等于批准。
-- **P2 M0 清单完成判定**：37→41 项（v1.8–v1.16 再补 #42–#50，**现 50 项**）；新增四类判定口径 **A 准入必须 / B 可降级 / C 决定产品范围 / D 仅信息**，以及 M0 退出条件（A 全过；C 全过或明确砍掉 auto-test；B 每项写明退路；附源码或实跑证据）。
+- **P2 M0 清单完成判定**：37→41 项（v1.8–v1.16 再补 #42–#50，**现 50 项**；#12 已核实，见 `docs/m0/REPORT-03-CONFIG-SCHEMA.md`）；新增四类判定口径 **A 准入必须 / B 可降级 / C 决定产品范围 / D 仅信息**，以及 M0 退出条件（A 全过；C 全过或明确砍掉 auto-test；B 每项写明退路；附源码或实跑证据）。
 
 
 ## 17. v1.8 评审修订记录
@@ -327,3 +327,11 @@ v0.2 候选（不改核心）：Plan 锁（`pre_tool_call` 返回 `approve` 级�
 - **F-04（设计决策）`coding` 不再是门控**：激活仍严格按 §5 项目归属铁律（会话→项目→主目录）；Hermes 的 `coding` 标志降为**参考信号**，只记入诊断，不再出现在 `skipped` 条件中；是否自动验证由「项目已激活 + `autotest.enabled` + 配置了命令 + 轮数未耗尽」决定。`agent.coding_context: on` 仅作为用户可选的提示，不是插件正常工作的前提。同步删改 §6 状态区分与 §9 验收。
 - **F-05（硬约束）钩子超时不等于回调被终止**：宿主超时只放弃等待（fail-open、不 join、不取消），被放弃的回调线程可能继续运行；插件不得依赖宿主超时清理子进程——子进程生命周期只由插件自己的 `deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`（从配置读 `hook_callback_timeout`）与 `safe_reap` 管理；**项目单飞锁覆盖整个回调（含执行与清理）**，上一次被放弃的回调仍在跑时下一次回调 `not_run(busy)`；写入 §6 硬约束与 §9 验收。
 - 版本号同步 v1.18（PLAN / 设计草稿 / README）；本轮未开展 #12/#13、未做真实模型回合、未写实现代码。
+
+
+## 28. v1.19 修订记录（F-05 设计缺口补齐 + M0 #12 通过）
+
+- **F-05 缺口一（锁归属/释放）**：明确**项目单飞锁由 M3 `closer` 在 `on_pre_verify` 入口获取、`finally` 释放，覆盖整个回调**（命令解析 → M2 执行 → 子进程回收 → 临时目录处理）；M2 `verifier` 纯执行层不自己拿锁，改为接收 closer 传入的 `lease` 并断言其有效；若锁被上一次被放弃的回调持有，新回调直接 `not_run(busy)`。伪代码同步（`acquire_slot` 从 `execute_verification` 移到 `on_pre_verify`）。
+- **F-05 缺口二（预算不足）**：`deadline = min(timeout_seconds, hook_callback_timeout − 5 s)`；**若 `hook_callback_timeout − 5 s ≤ 0` 或预算 ≤0 → 不启动子进程，`not_run(budget_insufficient)`**（新增 not_run 原因），不让 0/负预算进入执行。
+- **验收拆分**：F-05 拆为「正常预算：插件 deadline 先到并完成清理，宿主不超时」与「异常滞留：清理后仍滞留 → 锁不提前释放、下次 `not_run(busy)`」两场景，另加 `hook_callback_timeout ≤ 5 s → budget_insufficient`。
+- **M0 #12 通过**：`config_schema` 扁平 `a.b` 键在 `hermes plugins validate` 上「shape valid」；`dict` 等类型声明与别名（`string/integer/number/boolean/array/object/secret`）合法；未知类型/非 mapping/`required` 非布尔/`config_schema` 为 list/JSON-Schema 嵌套写法均被拒且报错可定位；**实测发现**：扁平点号 schema 键与嵌套 settings 互相不匹配（`ctx.get_config` 只读嵌套、`validate_config_schema` 只按字面键查），详见 `docs/m0/REPORT-03-CONFIG-SCHEMA.md`（→ F-06 设计决策：v0.1 配置键改单段或分组 dict）。
