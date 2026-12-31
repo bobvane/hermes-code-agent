@@ -26,3 +26,11 @@ Suggested follow-ups: <only if needed>
 4. **Synthesize, don't dump**: deduplicate overlapping findings, weight agreement across independent reviewers, resolve disagreements with your own judgment, and report the unified verdict plus highest-signal findings and remaining uncertainty.
 5. **Relay upstream context**: if a downstream task depends on an upstream handoff, paste the upstream result into its brief; siblings do not share state.
 6. **Own the outcome**: the main agent reviews actual changes and writes the final summary. Never attribute self-review to an independent reviewer.
+
+## Machine-generated `checks` receipts (Hermes v1.1.2)
+
+When a child result includes `checks`, use them as evidence rather than trusting the prose summary or re-running everything blindly:
+
+- Trust a check only when **`passed && current`** (a `&&`-joined foreground test/lint/type-check/build command, exit 0, run after the child's last edit). Pipelines, `|| true`, `;`, `--exit-zero`, background commands and unrecognised wrappers are `unverified` (`passed: null`).
+- `current` is false when the check ran before a later edit, or when several children reported together from the same shared workspace (opt-in `delegation.worktree_isolation` exempts a child with its own worktree).
+- If `checks` is missing, unverified, failed or stale, re-run the relevant check in the main agent before declaring done. A child's claim of "all tests pass" without a `passed && current` check is not verification evidence.

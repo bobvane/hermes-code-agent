@@ -25,7 +25,7 @@ Before spawning, write down the expected gain and the cost:
 
 - What uncertainty does this remove, or what independent check does it provide that self-review cannot?
 - Is the scope small enough for one focused brief with a verifiable bar?
-- Is `delegation.max_cost_usd_per_call` configured as a hard cap? Hermes exposes per-child token/cost reporting and `max_cost_usd_per_call`, but **no cross-call budget and no automatic benefit check** — the decision rule here is the budget.
+- Which cost knobs does the host configure? Hermes v1.1.2 exposes `delegation.max_iterations`, `delegation.oneshot_max_children`, `delegation.max_concurrent_children`, `delegation.child_timeout_seconds`, and `delegation.max_summary_chars`, plus per-child token/cost reporting rolled up into the parent's `session_estimated_cost_usd`. `delegation.max_cost_usd_per_call` and `delegation.max_tasks_per_call` were removed in v1.1.2. There is **no dollar cost ceiling, no cross-call budget and no automatic benefit check** — the decision rule here is the budget.
 
 If the answer is not concrete, do the work in the main agent.
 
@@ -47,15 +47,19 @@ If the answer is not concrete, do the work in the main agent.
 - For parallel reviewers, give both the same scoped diff/file context and ask for independent findings before synthesis. Do not let siblings coordinate with each other.
 - Do not spawn nested subagents unless explicitly required.
 
-## 6. Hermes v1.1.1 capability matrix (verified against source)
+## 6. Hermes v1.1.2 capability matrix (verified against source)
 
 | Capability | Status |
 |---|---|
 | Independent child context, parallel fan-out, structured result | Native via `delegate_task` |
-| Per-child token/cost reporting, `max_cost_usd_per_call`, concurrency/depth limits | Native (`delegation.*`) |
+| Per-child token/cost reporting (rolled up into parent `session_estimated_cost_usd`), concurrency/depth limits | Native (`delegation.*`) |
+| Cost knobs: `max_iterations`, `oneshot_max_children`, `child_timeout_seconds`, `max_summary_chars` | Native (`delegation.*`, default off/unlimited) |
+| Dollar cost ceiling (`max_cost_usd_per_call`), task queue cap (`max_tasks_per_call`) | **Removed in v1.1.2** |
 | Per-task `model` / `toolsets` on the default backend | **Not available** |
 | Tool-level read-only for a Reviewer | **Not available** — `file` toolset bundles read/write/patch; role text is a prompt constraint only |
-| Git worktree or OS-level isolation | **Not available** on the default backend |
+| Git worktree isolation | **Native opt-in in v1.1.2** (`delegation.worktree_isolation`, default false; git-only, local backend only; silent fallback otherwise) |
+| OS-level sandbox | **Not available** — worktree isolation is git-level, not an OS permission boundary |
+| Machine-checkable verification evidence | **Native in v1.1.2** (`checks` receipts: `runs[].passed && current`, `files_changed`) |
 | Cross-call budget or automatic delegate/no-delegate decision | **Not available** — enforced by this policy |
 
-Never describe a prompt-only readonly role as a tool-enforced sandbox, and never claim a different model or isolated worktree unless the host actually configured it.
+Never describe a prompt-only readonly role as a tool-enforced sandbox, and never claim a different model, isolated worktree, or dollar cap unless the host actually configured it.
