@@ -1,0 +1,61 @@
+# Delegation policy (Hermes v1.1.1)
+
+Use this before any `delegate_task` call. The main agent owns the work and the final call; subagents supply bounded results.
+
+## 1. Default: single agent
+
+Do not spawn subagents for L0/L1 work, routine reads, checks you can run yourself, or to avoid reading a file. Every `delegate_task` call costs a separate context and extra tokens.
+
+## 2. Checkpoint gate
+
+Delegate or consult only at:
+
+| Checkpoint | Trigger | Typical role |
+|---|---|---|
+| Before a major decision | Architecture, schema/data migration, public API or config change, security-sensitive change, ambiguous scope that would materially change the work | Explorer, correctness Reviewer |
+| When stuck | Same error or failing test after two genuine fix attempts; unexplained behaviour before reaching for a workaround | Explorer, correctness Reviewer |
+| Before declaring done | Logic changed or more than a couple of files touched; include what was verified and how | Correctness Reviewer + quality Reviewer (L3 only) |
+| On request | User explicitly asks for a second opinion or parallel work | As requested |
+
+State the checkpoint in one line when delegating. Do not consult more than once per checkpoint; if more than about four consults seem needed in one task, split the task or ask the user.
+
+## 3. Cost gate
+
+Before spawning, write down the expected gain and the cost:
+
+- What uncertainty does this remove, or what independent check does it provide that self-review cannot?
+- Is the scope small enough for one focused brief with a verifiable bar?
+- Is `delegation.max_cost_usd_per_call` configured as a hard cap? Hermes exposes per-child token/cost reporting and `max_cost_usd_per_call`, but **no cross-call budget and no automatic benefit check** — the decision rule here is the budget.
+
+If the answer is not concrete, do the work in the main agent.
+
+## 4. Risk-to-delegation matrix
+
+| Level | Recon | Implementation | Review |
+|---|---|---|---|
+| L0 | none | none | none |
+| L1 | inline | main agent | self-review diff |
+| L2 | inline or Explorer if repo is large | main agent | self-review or one Reviewer if risk warrants |
+| L3 | Explorer for broad recon | main agent, or Developer for an isolated slice with a clear bar | two independent Reviewers in parallel (correctness/security + maintainability), then synthesize |
+
+## 5. Launch rules
+
+- Start every brief with the absolute role-contract pointer built from `[Skill directory: <abs path>]`:
+  `Read <absolute-skill-dir>/references/roles/<role>.md before anything else.`
+- Then give: goal, exact scope (files, SHAs, diff), verification commands/bar, and the `references/handoff-format.md` output format. Every brief stands alone — child agents do not see parent history.
+- Prefer a fresh subagent for each fix round, retry, or next queue item; resume only when its local state (checkout, uncommitted changes, running process) is costly to move.
+- For parallel reviewers, give both the same scoped diff/file context and ask for independent findings before synthesis. Do not let siblings coordinate with each other.
+- Do not spawn nested subagents unless explicitly required.
+
+## 6. Hermes v1.1.1 capability matrix (verified against source)
+
+| Capability | Status |
+|---|---|
+| Independent child context, parallel fan-out, structured result | Native via `delegate_task` |
+| Per-child token/cost reporting, `max_cost_usd_per_call`, concurrency/depth limits | Native (`delegation.*`) |
+| Per-task `model` / `toolsets` on the default backend | **Not available** |
+| Tool-level read-only for a Reviewer | **Not available** — `file` toolset bundles read/write/patch; role text is a prompt constraint only |
+| Git worktree or OS-level isolation | **Not available** on the default backend |
+| Cross-call budget or automatic delegate/no-delegate decision | **Not available** — enforced by this policy |
+
+Never describe a prompt-only readonly role as a tool-enforced sandbox, and never claim a different model or isolated worktree unless the host actually configured it.

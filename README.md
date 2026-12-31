@@ -2,16 +2,17 @@
 
 给 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 的**轻量软件工程工作流插件**：一个捆绑 Skill + 一段按项目目录启用的系统提示提醒。只用 Hermes 官方插件/Skill 机制，不改 Hermes 核心、不启动后台服务、不执行命令、不访问网络或数据库。
 
-- 插件版本：`0.2.0`
+- 插件版本：`0.3.0`
 - 要求 Hermes：`>= 1.1.1`（在 Hermes v1.1.1 上验证）
 - 许可证：[MIT](LICENSE)
 
 ## 功能
 
 1. **捆绑 Skill**（`hermes-code-agent:workflow`）：六部分决策规则——理解项目（而不只是任务）→ 计划与范围 → 影响面与小步修改 → 真实验证与回归 → 根因 Debug（先复现/定位，再最小修复）→ 独立视角 Review 与如实汇报；按风险分级（L0–L3）控制流程开销，并路由到 Hermes 原生技能（不可用时回退内置步骤）。
-2. **按项目启用的提醒**：当会话工作目录位于 `project_roots` 中某个项目根目录（含其子目录）内时，在系统提示中加入一段 4 条行动提醒（约 437 字符）；其他目录不注入。
-3. **不做**：插件代码不自动执行测试/构建命令（是否执行由工作流按变更风险、项目要求与环境条件决定）；插件不创建线程/子进程/临时目录，不写项目文件，不读写数据库，不写 Hermes 全局配置，不访问网络。
-4. **不是安全沙箱**：本插件只注入提示文字与 Skill，不提供操作系统级隔离、权限限制或命令执行控制；`project_roots` 的过宽目录保护只是误配置护栏，不是安全边界。
+2. **检查点式委派与专家契约（v0.3.0）**：默认单 Agent；仅在「重大决策前、同一问题两次修复失败后、宣布完成前、用户明确要求」四个检查点，且预期收益超过额外 token 成本时，才考虑委派。Skill 附带 `references/` 契约文件：委派策略、Explorer / Developer / 两类独立 Reviewer（正确性安全 + 可维护性）、结构化 handoff 与发布质量闸门。L3 高风险改动可并行运行两位独立 Reviewer，先独立审计再汇总去重。
+3. **按项目启用的提醒**：当会话工作目录位于 `project_roots` 中某个项目根目录（含其子目录）内时，在系统提示中加入一段 5 条行动提醒（含「有成本意识地委派」）；其他目录不注入。
+4. **不做**：插件代码不自动执行测试/构建命令（是否执行由工作流按变更风险、项目要求与环境条件决定）；插件不创建线程/子进程/临时目录，不写项目文件，不读写数据库，不写 Hermes 全局配置，不访问网络。
+5. **不是安全沙箱**：本插件只注入提示文字与 Skill，不提供操作系统级隔离、权限限制或命令执行控制；`project_roots` 的过宽目录保护只是误配置护栏，不是安全边界。v0.3.0 的「只读」角色契约是**提示词约束，不是工具级只读权限**：Hermes v1.1.1 默认后端没有 per-task `model`/`toolsets`，`file` 工具集同时包含读写，也没有 worktree/OS 隔离；如需费用硬上限，可在 Hermes 的 `delegation.max_cost_usd_per_call` 配置。
 
 ## 与 Hermes 原生能力配合
 
@@ -34,7 +35,7 @@ hermes plugins enable hermes-code-agent
 hermes plugins config hermes-code-agent
 ```
 
-插件包位于仓库的 `plugin/` 子目录；安装器只获取该子目录（`plugin.yaml`、`__init__.py`、`skill/SKILL.md`）。
+插件包位于仓库的 `plugin/` 子目录；安装器只获取该子目录（`plugin.yaml`、`__init__.py`、`skill/SKILL.md` 及 `skill/references/` 下的契约文件）。Skill 加载时 Hermes 会注入 `[Skill directory: <绝对路径>]`；角色契约以文件路径指针传给子 Agent，不内联大段文本。
 
 ## 配置
 
@@ -89,14 +90,17 @@ hermes plugins remove hermes-code-agent
 ## 已验证范围与限制
 
 - **v0.1.0**：已在隔离的 `HERMES_HOME` 中用 Hermes v1.1.1 实测本地子目录安装、启用、SDK 插件入口识别、Skill 注册与 `skill_view`、系统提示渲染与路径匹配、配置开关与异常配置处理、`disable`、`remove` 及清理；并从 GitHub 验证了子目录安装、启用、技能/提示加载与 `plugins update` 的「已是最新」检查路径。
-- **v0.2.0**：本地单元测试与静态校验通过；已在隔离 `HERMES_HOME` 中完成本地子目录安装、启用、SDK 插件入口识别、Skill 注册/读取、提示渲染与路径边界、`plugins update`（已是最新路径）、`disable`、`remove` 及清理验证（阶段四）；尚未发布，GitHub 安装/升级验证留待发布后阶段。
+- **v0.2.0**：本地单元测试与静态校验通过；已在隔离 `HERMES_HOME` 中完成本地子目录安装、启用、SDK 插件入口识别、Skill 注册/读取、提示渲染与路径边界、`plugins update`（已是最新路径）、`disable`、`remove` 及清理验证（阶段四）；已在生产环境以 pinned revision 部署并完成验收。
+- **v0.3.0**：保留 v0.2.0 的激活与配置逻辑不变，新增 Skill 委派策略与角色契约文件；本地单元测试、真实 SDK 兼容检查与隔离 `HERMES_HOME` 生命周期验证通过（见 `docs/DESIGN-V0.3.0.md`）。普通对话不增加额外 token 成本；提醒文本仍为固定短段，未激活时返回空字符串。
 
-**尚未验证**：远端有新提交时的实际升级路径、长驻 Gateway 进程内的运行时卸载（T1）、完整交互会话中的提示冻结/重建。此外 `hermes_sdk` 仍为 `0.1.0-beta`，升级 Hermes 后需重新验证。`tests/` 属于本地开发测试，不随公开插件包分发。
+**尚未验证**：完整交互会话中的委派收益与 token 成本、提示冻结/重建后的 Skill 契约实际表现、生产环境升级（本版本不自动升级已 pin 的生产实例）。`hermes_sdk` 仍为 `0.1.0-beta`，升级 Hermes 后需重新验证。`tests/` 属于仓库根的开发测试，不随公开插件包分发。
 
 ## 仓库内容
 
-- `plugin/` — 可安装插件包：`plugin.yaml`、`__init__.py`、`skill/SKILL.md`
-- `docs/DESIGN.md` — 公开设计说明
+- `plugin/` — 可安装插件包：`plugin.yaml`、`__init__.py`、`skill/SKILL.md`、`skill/references/`
+- `docs/DESIGN.md` — v0.2.0 基础设计说明
+- `docs/DESIGN-V0.3.0.md` — v0.3.0 委派与角色契约设计说明
+- `tests/` — 开发与兼容性单元测试（不随插件包分发）
 - `LICENSE` — MIT
 
 ## 许可证

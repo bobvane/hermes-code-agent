@@ -23,6 +23,7 @@ _WORKFLOW_REMINDER = (
     "- Understand first: read conventions, modules, callers, tests; plan before editing.\n"
     "- Scope changes: trace cross-file impact; keep edits minimal and consistent.\n"
     "- Verify for real: reproduce failures, fix root causes, run relevant tests/lint/build as risk warrants; report what ran.\n"
+    "- Delegate deliberately: default single agent; consider specialists only at checkpoints (major decision, twice stuck, before done) when cost is justified.\n"
     "- Review before finishing: inspect the diff for edge cases, missed impact, regressions; report evidence and gaps.\n"
 )
 

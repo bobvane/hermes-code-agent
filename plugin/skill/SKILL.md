@@ -1,11 +1,11 @@
 ---
 name: workflow
-description: Lightweight engineering workflow — understand the project, scope changes, verify, debug root causes, review before reporting.
+description: Lightweight engineering workflow — understand the project, scope changes, verify, debug root causes, review before reporting, and delegate to specialists only at justified checkpoints.
 ---
 
 # hermes-code-agent workflow
 
-Decision rules for coding tasks in a project. Keep overhead proportional to the task.
+Decision rules for coding tasks in a project. Keep overhead proportional to the task. Default to one agent; specialists are an explicit exception, never the default.
 
 ## Scale by risk
 
@@ -53,6 +53,38 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 - If independent review is warranted but unavailable, state that explicitly and perform an enhanced self-review (diff, impact list, failure modes, tests). Never present self-review as independent review, and do not claim a review you did not perform.
 - If independent review is not warranted, say why and keep the review proportionate; do not launch another agent by default.
 - Report: what changed, impact, actual verification evidence, remaining risks and unverified items.
+
+## Delegation & specialist roles (v0.3.0)
+
+Specialist agents are a **costed exception** to the single-agent default. Read `references/delegation-policy.md` before spawning.
+
+- **Checkpoint gate** — consult or delegate only at these points, and nowhere else:
+  1. Before a major decision (architecture, data/schema migration, public API or config change, security-sensitive change, ambiguous scope).
+  2. When stuck: the same error or failing test after two genuine fix attempts, or an unexplained behaviour where you are about to add a workaround.
+  3. Before declaring done on logic changes or multi-file edits.
+  4. On explicit user request.
+- **Cost gate** — ask whether the expected gain exceeds the extra tokens and latency before every `delegate_task` call. Do not delegate routine steps, things you can verify yourself, or more than once per checkpoint. If you would consult more than about four times in one task, split the task or ask the user.
+- **Minimal role set** — Explorer (read-only recon), Developer (bounded implementation), Reviewer (correctness/security) and Reviewer (maintainability). For L3 high-risk changes, the two reviewers may run in parallel as independent passes; for L2, a single reviewer or enhanced self-review is usually enough.
+- **Role contracts are files, not memory** — every subagent prompt must start with an absolute pointer to its contract file, resolved against `[Skill directory: <abs path>]` injected when this skill loads:
+  `Read <absolute-skill-dir>/references/roles/<role>.md before anything else.`
+  Then give the goal, exact scope, the verification bar, and the handoff format. Do not inline the whole role contract into every brief.
+- **Subagents are isolated** — child agents do not see the parent's conversation history. Pass file paths, exact SHAs/diffs, commands to run, and acceptance criteria in the brief. Every brief stands alone. Prefer a fresh subagent for each fix round or follow-up; resume only when its local state is costly to move.
+- **Handoff** — require `references/handoff-format.md` (`PASS` / `ISSUES` / `BLOCKED` with evidence). Drop a result missing the requested evidence, respawn once, then record a gap. A gap is not a pass. Never paste raw subagent dumps; synthesize findings first, deduplicate, and resolve disagreements with your own judgment.
+- **Hermes v1.1.1 limits (read honestly)** — the default backend has no per-task `model` or `toolsets` and no OS/worktree sandbox: "readonly" in a role contract is a **prompt constraint, not a tool-level permission**. The `file` toolset includes read and write together. Use `delegation.max_cost_usd_per_call` for a hard per-call cap when configured; there is no cross-call budget or automatic benefit check. Do not claim a subagent was read-only enforced, ran in an isolated worktree, or used a different model unless the host actually configured it.
+
+## Reference files
+
+Load only what the current task needs with `skill_view(name="hermes-code-agent:workflow", file_path="references/...")`, or resolve relative paths against the skill directory printed on skill load:
+
+| File | When to read |
+|---|---|
+| `references/delegation-policy.md` | Before any `delegate_task` call: checkpoint rules, cost gate, capability matrix |
+| `references/roles/explorer.md` | Read-only reconnaissance brief |
+| `references/roles/developer.md` | Bounded implementation brief |
+| `references/roles/reviewer-correctness.md` | Correctness/security diff audit |
+| `references/roles/reviewer-quality.md` | Maintainability/structure diff audit |
+| `references/handoff-format.md` | Structuring and aggregating subagent results |
+| `references/quality-gates.md` | Before shipping/publishing a plugin or release |
 
 ## Native skills & fallback
 

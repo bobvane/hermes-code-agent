@@ -1,6 +1,6 @@
 name: hermes-code-agent
-version: 0.2.0
-description: "Lightweight software-engineering workflow plugin: bundled workflow skill and per-project system prompt reminder."
+version: 0.3.0
+description: "Lightweight software-engineering workflow plugin: bundled workflow skill with specialist role contracts, checkpoint-based delegation policy, and per-project system prompt reminder."
 requires_hermes: ">=1.1.1"
 config_schema:
   project_roots:
