@@ -25,6 +25,7 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 - State the intended change, its boundaries, and how you will verify it before editing.
 - For non-trivial tasks use `/plan` or `todo_list`; keep the scope to the request and avoid unrelated refactors.
 - **L2/L3 spec-first and constraints once (v0.3.5)** — before editing, write a one-line spec (goal, non-goals, falsifiable definition of done) and confirm the governing constraints (safety, permissions, compatibility, project conventions) once, then enforce them throughout execution instead of re-deriving them at every step. Keep the main agent as the orchestrator; do not introduce a "router persona" that exists only to decide which other persona to call. **L0/L1 intentionally skip this heavier flow** — do not force spec/constraint overhead onto small read-only or single-file work.
+- **Goal alignment (v0.3.6)** — for L2/L3, restate the goal and the problem being solved in your own plain words before starting; if the goal or the user's decision/checking habits are unclear, ask **one question at a time** (how they decide, where they get information, how they check work) and wait for confirmation before executing.
 
 ## 3. Impact & Small Changes
 
@@ -45,6 +46,8 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 
 - On a failure or bug, reproduce and narrow it first; inspect recent changes and evidence before proposing a fix.
 - State the root cause with evidence, make the minimal fix, then re-run the failing case and related tests.
+- **Question the observation first (v0.3.6)** — when a check fails or a result contradicts expectations, verify the observation method and the command/instrument itself before concluding the system is at fault; direct evidence of the real object beats mtime, self-reports, cached output, or "it compiles".
+- **Question the shared premise (v0.3.6)** — if two or more fixes based on the same assumption fail the same check, stop patching symptoms: explicitly list the shared premise and design the smallest experiment that can falsify it before attempting a third fix.
 - For non-trivial bugs, use `systematic-debugging`; for testable fixes, consider `test-driven-development`.
 
 ## 6. Review & Report
@@ -56,6 +59,7 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 - If independent review is warranted but unavailable, state that explicitly and perform an enhanced self-review (diff, impact list, failure modes, tests). Never present self-review as independent review, and do not claim a review you did not perform.
 - If independent review is not warranted, say why and keep the review proportionate; do not launch another agent by default.
 - Report: what changed, impact, actual verification evidence, remaining risks and unverified items.
+- **Goal and principle accountability (v0.3.6)** — before finishing, compare the outcome against the original goal and the stated definition of done and proactively suggest a better/faster path if one emerged; in the report, name the principle behind each key decision and which choice it changed.
 
 ## Delegation & specialist roles (v0.3.0)
 
@@ -105,6 +109,8 @@ Load only what the current task needs with `skill_view(name="hermes-code-agent:w
 For long tasks you may keep short notes under `.hermes/code-agent/` (`current-task.md`, `decisions.md`, `verification.md`); the plugin never creates, edits, or deletes them. If the user maintains such notes, apply the **durability test** — would this fact help in a *different* task? If yes, write one topic per file with stable project facts and decisions; if no, keep it in the task plan or note only. Delete stale or superseded notes, merge overlapping ones, keep notes short, and never write secrets or one-off instructions. Do **not** mine conversation transcripts or session databases for notes.
 
 **Encode lessons in structure (v0.3.4)** — when you catch yourself writing the same correction or instruction a second time, first ask whether it can become a lint rule, script, test, metadata flag, or runtime check. If yes, encode it structurally and **delete the repeated text instruction** (the instruction is the symptom). Route each learning in order: structural enforcement → project note → Skill improvement → backlog item. A note earns its place only if it is **high-signal** (an agent would reliably get this wrong without it), **high-frequency** (comes up in most tasks of this type), or **high-impact** (getting it wrong causes significant damage or wasted work); delete or condense low-value notes.
+
+**Agent-facing text audit (v0.3.6)** — when maintaining a project, periodically review all unstructured text written for agents (`AGENTS.md`, Skills, rules, architecture/spec docs): replace what can be encoded as executable checks, types, lint rules, or tests, and use real experiments to decide which remaining text earns its context cost. Subtract obsolete adapters and redundant instructions before adding new ones; turn high-value regression bugs into property or bounded destructive tests instead of adding another prose constraint.
 
 ## Boundaries
 

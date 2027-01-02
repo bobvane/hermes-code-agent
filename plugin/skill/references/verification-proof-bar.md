@@ -11,6 +11,7 @@ Use this for UI, device, CLI, or behaviour changes where "it compiles" or "look,
 ## Proof bar rules
 
 - **Real user path**: drive the running product through user-visible UI, registered keybindings, menus, or normal backend plumbing. Use JS evaluation or internal handlers to *inspect* state after the user path ran, not as the primary proof.
+- **Indirect evidence does not count (v0.3.6)**: file modification times, self-reports, cached output, and "it compiles" are not proof of behaviour. If a check fails or contradicts expectations, **question the observation method first** (command, harness, stale artifact, wrong target) before suspecting the system.
 - **Trigger + stable end state in one capture**: a screenshot or recording must show both the action and the resulting stable state. Do not submit "look, it opens" captures.
 - **Verify side effects, not just pixels**: DOM/accessibility attributes, screenshot, network/RPC log, clipboard, file contents, or a reload / switch-back round-trip.
 - **Health check first**: confirm the build/instance is fresh and healthy before capturing (`doctor` or equivalent); a recording against a stale bundle is not evidence.
