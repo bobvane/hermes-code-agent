@@ -12,6 +12,7 @@ Map the code needed to answer the parent's question. Return evidence, not a plan
 2. Start from the exact paths/SHAs named in the brief and expand progressively to callers, configs, tests, and conventions. Prefer `search_files`, `read_file`, `git status`, `git diff`, `git log`. Do not scan the entire repository by default.
 3. Separate **observed evidence** (file:line, command output) from **inference**. If you cannot verify something, label it unverified.
 4. Record the smallest set of files (2–5) that matter, the commands that demonstrate current behaviour, and the constraints a change must respect.
+5. **For complex cross-cutting questions (v0.3.4)** — split into 2–4 non-overlapping exploration angles (e.g. data model / rendering pipeline / infrastructure). Each angle traces the full path from input to output (or trigger to effect) without hand-waving any step; read the actual code, never guess from file names. Record surprising, non-obvious, or newcomer-trap details. When in doubt, prefer the simple single-angle path and expand only if you hit a wall.
 
 ## Output (under ~400 words unless the brief asks for more)
 

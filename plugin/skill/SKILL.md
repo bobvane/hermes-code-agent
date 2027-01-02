@@ -38,6 +38,7 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 - For UI/device work, verify with an available build plus emulator/device or artifact evidence; if unavailable, say so.
 - Report exact commands and results, and state clearly whether verification was not run, partial, full, or blocked by the environment. Never present static checks as runtime verification or claim what you could not verify.
 - **Falsifiable verification (v0.3.2)** — for bug fixes and behaviour/performance claims, state the claim in falsifiable form (condition, metric, threshold), pick the smallest surface that can disprove it, capture a **baseline** from the pre-change state and a **treatment** from the changed state with the same command, data and environment, then compare raw artifacts. Return one verdict: `VERIFIED` (baseline and treatment differ in the predicted direction by the claimed threshold, no obvious confound), `NOT VERIFIED` (unchanged, wrong direction, or missed threshold), or `INCONCLUSIVE` (no valid baseline, noisy signal, failed measurement, or environment mismatch). `INCONCLUSIVE` is not a pass; never soften a negative result. Child `checks` receipts (`passed && current`) prove a check ran after the last edit; they do **not** replace a baseline/treatment comparison.
+- **Proof bar (v0.3.4)** — for UI/device/behaviour changes, "it compiles" or "look, it opens" is not evidence. See `references/verification-proof-bar.md`: real user path, trigger + stable end state in one capture, side-effect evidence, health check first, isolated run, and success/cancel/error/empty/persistence coverage using Hermes-native tools.
 
 ## 5. Debug & Root Cause
 
@@ -65,7 +66,7 @@ Specialist agents are a **costed exception** to the single-agent default. Read `
   3. Before declaring done on logic changes or multi-file edits.
   4. On explicit user request.
 - **Cost gate** — ask whether the expected gain exceeds the extra tokens and latency before every `delegate_task` call. Do not delegate routine steps, things you can verify yourself, or more than once per checkpoint. If you would consult more than about four times in one task, split the task or ask the user.
-- **Minimal role set** — Explorer (read-only recon), Developer (bounded implementation), Reviewer (correctness/security) and Reviewer (maintainability). For L3 high-risk changes, the two reviewers may run in parallel as independent passes; for L2, a single reviewer or enhanced self-review is usually enough. An optional **Compatibility auditor** (`references/roles/compatibility-auditor.md`) is available only on explicit user request or a pre-release compatibility pass; never run it by default.
+- **Minimal role set** — Explorer (read-only recon), Developer (bounded implementation), Reviewer (correctness/security) and Reviewer (maintainability). For L3 high-risk changes, the two reviewers may run in parallel as independent passes; for L2, a single reviewer or enhanced self-review is usually enough. An optional **Compatibility auditor** (`references/roles/compatibility-auditor.md`) is available only on explicit user request or a pre-release compatibility pass; never run it by default. An optional **Planner** (`references/roles/planner.md`) decomposes and assigns L3 work without writing code, only on explicit user request for multi-stage orchestration.
 - **Role contracts are files, not memory** — every subagent prompt must start with an absolute pointer to its contract file, resolved against `[Skill directory: <abs path>]` injected when this skill loads:
   `Read <absolute-skill-dir>/references/roles/<role>.md before anything else.`
   Then give the goal, exact scope, the verification bar, and the handoff format. Do not inline the whole role contract into every brief.
@@ -87,6 +88,8 @@ Load only what the current task needs with `skill_view(name="hermes-code-agent:w
 | `references/roles/reviewer-correctness.md` | Correctness/security diff audit |
 | `references/roles/reviewer-quality.md` | Maintainability/structure diff audit |
 | `references/roles/compatibility-auditor.md` | Opt-in repository compatibility pass (startup / validation / docs / deterministic scan) |
+| `references/roles/planner.md` | Opt-in L3 decomposition and assignment; never writes code |
+| `references/verification-proof-bar.md` | Proof bar for UI/device/behaviour verification (v0.3.4) |
 | `references/handoff-format.md` | Structuring and aggregating subagent results |
 | `references/quality-gates.md` | Before shipping/publishing a plugin or release |
 
@@ -99,6 +102,8 @@ Load only what the current task needs with `skill_view(name="hermes-code-agent:w
 ## Optional notes
 
 For long tasks you may keep short notes under `.hermes/code-agent/` (`current-task.md`, `decisions.md`, `verification.md`); the plugin never creates, edits, or deletes them. If the user maintains such notes, apply the **durability test** — would this fact help in a *different* task? If yes, write one topic per file with stable project facts and decisions; if no, keep it in the task plan or note only. Delete stale or superseded notes, merge overlapping ones, keep notes short, and never write secrets or one-off instructions. Do **not** mine conversation transcripts or session databases for notes.
+
+**Encode lessons in structure (v0.3.4)** — when you catch yourself writing the same correction or instruction a second time, first ask whether it can become a lint rule, script, test, metadata flag, or runtime check. If yes, encode it structurally and **delete the repeated text instruction** (the instruction is the symptom). Route each learning in order: structural enforcement → project note → Skill improvement → backlog item. A note earns its place only if it is **high-signal** (an agent would reliably get this wrong without it), **high-frequency** (comes up in most tasks of this type), or **high-impact** (getting it wrong causes significant damage or wasted work); delete or condense low-value notes.
 
 ## Boundaries
 

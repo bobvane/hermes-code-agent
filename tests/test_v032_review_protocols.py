@@ -41,13 +41,13 @@ class V032ReviewProtocolTests(unittest.TestCase):
     def test_quality_gates_hardening(self):
         gates = (REFS / "quality-gates.md").read_text(encoding="utf-8")
         self.assertIn("No `__pycache__` or `*.pyc`", gates)
-        self.assertIn("11 files", gates)
-        self.assertIn("8 files under `skill/references/`", gates)
+        self.assertIn("13 files", gates)
+        self.assertIn("10 files under `skill/references/`", gates)
 
     def test_runtime_file_count(self):
         plugin = ROOT / "plugin"
         files = sorted(p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if p.is_file())
-        self.assertEqual(len(files), 11, files)
+        self.assertEqual(len(files), 13, files)
         self.assertFalse(any(f.endswith(".pyc") or "__pycache__" in f for f in files))
 
 

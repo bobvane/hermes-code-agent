@@ -40,6 +40,8 @@ If the answer is not concrete, do the work in the main agent.
 
 **Opt-in compatibility pass**: on explicit user request or before a release, `references/roles/compatibility-auditor.md` defines four independent checks (deterministic scan / startup / validation loop / docs reliability), one subagent per task. Do not collapse them into one prompt and do not run this pass by default.
 
+**Opt-in Planner (v0.3.4)**: on explicit user request for multi-stage L3 orchestration, `references/roles/planner.md` defines a "decompose, assign, synthesize, do not write code" role. It remains bound by the checkpoint gate and cost gate, including the two-reviewer default cap and roughly four consults per task.
+
 ### Reviewer sizing and lenses (v0.3.3)
 
 Scale independent review to diff size rather than spawning two reviewers by default:

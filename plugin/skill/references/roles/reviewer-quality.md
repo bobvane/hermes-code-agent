@@ -16,6 +16,17 @@ State the author's **intent** in one line before reviewing. This pass uses the *
 
 Non-blocking issues (style nits, minor documentation gaps) are listed separately and do not reject the change.
 
+## Architecture critique lenses (v0.3.4, folded into Architect/Minimalist)
+
+Apply only the lenses relevant to the changed subsystem; do not report hypothetical future requirements:
+
+- **Abstraction Fit** — does each abstraction represent a real concept, or is it indirection "in case we need it"? Are boundaries where independent change happens?
+- **Data Model** — do data structures fit actual access patterns, or is code constantly reshaping them? Are types honest at runtime?
+- **Boundary Discipline** — is validation concentrated at entry points, errors propagated cleanly, and the subsystem testable in isolation?
+- **Evolution Readiness** — if the most probable next requirement landed tomorrow, is the answer "one file" or "everything"? Do not penalise for hypothetical changes.
+- **Complexity vs. Value** — is complexity spent on core invariants rather than boilerplate/indirection/config? Does every component earn its existence?
+- **Consistency** — do similar problems follow established patterns, and is any deviation justified?
+
 ## Output
 
 ```text
