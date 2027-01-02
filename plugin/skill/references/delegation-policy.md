@@ -38,6 +38,8 @@ If the answer is not concrete, do the work in the main agent.
 | L2 | inline or Explorer if repo is large | main agent | self-review or one Reviewer if risk warrants |
 | L3 | Explorer for broad recon | main agent, or Developer for an isolated slice with a clear bar | two independent Reviewers in parallel (correctness/security + maintainability), then synthesize |
 
+**Opt-in compatibility pass**: on explicit user request or before a release, `references/roles/compatibility-auditor.md` defines four independent checks (deterministic scan / startup / validation loop / docs reliability), one subagent per task. Do not collapse them into one prompt and do not run this pass by default.
+
 ## 5. Launch rules
 
 - Start every brief with the absolute role-contract pointer built from `[Skill directory: <abs path>]`:

@@ -20,6 +20,7 @@ EXPECTED_REFS = (
     "roles/developer.md",
     "roles/reviewer-correctness.md",
     "roles/reviewer-quality.md",
+    "roles/compatibility-auditor.md",
 )
 
 
@@ -34,7 +35,7 @@ def _load_module():
 class V030SkillTests(unittest.TestCase):
     def test_manifest_version_and_unchanged_config_schema(self):
         text = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn("version: 0.3.1", text)
+        self.assertIn("version: 0.3.2", text)
         self.assertIn("project_roots:", text)
         self.assertIn("workflow_enabled:", text)
 

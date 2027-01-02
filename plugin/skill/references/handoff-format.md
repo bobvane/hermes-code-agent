@@ -34,3 +34,17 @@ When a child result includes `checks`, use them as evidence rather than trusting
 - Trust a check only when **`passed && current`** (a `&&`-joined foreground test/lint/type-check/build command, exit 0, run after the child's last edit). Pipelines, `|| true`, `;`, `--exit-zero`, background commands and unrecognised wrappers are `unverified` (`passed: null`).
 - `current` is false when the check ran before a later edit, or when several children reported together from the same shared workspace (opt-in `delegation.worktree_isolation` exempts a child with its own worktree).
 - If `checks` is missing, unverified, failed or stale, re-run the relevant check in the main agent before declaring done. A child's claim of "all tests pass" without a `passed && current` check is not verification evidence.
+
+## Falsifiable claim protocol (v0.3.2)
+
+For a bug fix or a behaviour/performance claim, `checks` alone is not enough: it proves a command ran after the last edit, not that the change produced the claimed difference. Require:
+
+```text
+Claim: <falsifiable condition, metric, threshold>
+Baseline: <pre-change command + raw artifact/value>
+Treatment: <same command, data, environment on changed state>
+Delta: <baseline vs treatment>
+Verdict: VERIFIED | NOT VERIFIED | INCONCLUSIVE
+```
+
+`INCONCLUSIVE` (no valid baseline, noisy signal, failed measurement, environment mismatch) is **not** a pass. Never soften a negative result; a clear `NOT VERIFIED` is useful evidence. Do not use this protocol for vague claims like "the code is cleaner" — ask for a measurable claim first.

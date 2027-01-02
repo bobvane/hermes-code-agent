@@ -41,8 +41,9 @@ class V031CompatTests(unittest.TestCase):
 
     def test_readme_and_docs_match_version(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("插件版本：`0.3.1`", readme)
+        self.assertIn("插件版本：`0.3.2`", readme)
         self.assertIn("docs/DESIGN-V0.3.1.md", readme)
+        self.assertIn("docs/DESIGN-V0.3.2.md", readme)
         self.assertTrue((DOCS / "DESIGN-V0.3.1.md").is_file())
 
 
