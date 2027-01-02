@@ -5,7 +5,7 @@ description: Lightweight engineering workflow — understand the project, scope 
 
 # hermes-code-agent workflow
 
-Decision rules for coding tasks in a project. Keep overhead proportional to the task. Default to one agent; specialists are an explicit exception, never the default.
+Decision rules for coding tasks in a project. Keep overhead proportional to the task. Default to one agent; specialists are an explicit exception, never the default. The short system prompt section is only an **activation pointer**; load this Skill via `skill_view` for the actual workflow, L0–L3 scaling and specialist contracts.
 
 ## Scale by risk
 
@@ -71,6 +71,7 @@ Specialist agents are a **costed exception** to the single-agent default. Read `
   Then give the goal, exact scope, the verification bar, and the handoff format. Do not inline the whole role contract into every brief.
 - **Subagents are isolated** — child agents do not see the parent's conversation history. Pass file paths, exact SHAs/diffs, commands to run, and acceptance criteria in the brief. Every brief stands alone. Prefer a fresh subagent for each fix round or follow-up; resume only when its local state is costly to move.
 - **Handoff** — require `references/handoff-format.md` (`PASS` / `ISSUES` / `BLOCKED` with evidence). Drop a result missing the requested evidence, respawn once, then record a gap. A gap is not a pass. Never paste raw subagent dumps; synthesize findings first, deduplicate, and resolve disagreements with your own judgment.
+- **Review verdicts (v0.3.3)** — reviewers state the author's intent first, adopt a distinct lens (`Skeptic`, `Architect`, `Minimalist`), and return `PASS | CONTESTED | REJECT` with severity-ordered findings and 1–3 `What Went Well` items. Scale reviewer count to diff size (see `delegation-policy.md`); two are the default cap. The main agent adds **Lead Judgment**: accept or reject each finding with a one-line rationale, calling out false positives and overreach.
 - **Hermes v1.1.1/v1.1.2 limits (read honestly)** — the default backend has no per-task `model` or `toolsets`: "readonly" in a role contract is a **prompt constraint, not a tool-level permission**. The `file` toolset includes read and write together. There is no cross-call budget, no automatic benefit check, and no dollar cost ceiling: `delegation.max_cost_usd_per_call` was removed in v1.1.2. Available cost knobs are `delegation.max_iterations`, `delegation.oneshot_max_children`, `delegation.max_concurrent_children`, `delegation.child_timeout_seconds`, and `delegation.max_summary_chars`; child costs roll up into the parent's `session_estimated_cost_usd`. On v1.1.2, `delegation.worktree_isolation` (opt-in, default off, git-only, local backend only) gives each child its own git worktree — workspace isolation, **not** tool-level readonly or an OS sandbox. Never claim a subagent was read-only enforced, ran in an isolated worktree, or used a different model unless the host actually configured it.
 - **Check receipts (v1.1.2)** — when a child result carries `checks`, trust a check only when `passed && current` (commands after the child's last edit, `&&`-joined, exit 0). If checks are missing, unverified, failed or stale, re-run the relevant check yourself before declaring done.
 
@@ -97,11 +98,12 @@ Load only what the current task needs with `skill_view(name="hermes-code-agent:w
 
 ## Optional notes
 
-For long tasks you may keep short notes under `.hermes/code-agent/` (`current-task.md`, `decisions.md`, `verification.md`); the plugin never creates, edits, or deletes them.
+For long tasks you may keep short notes under `.hermes/code-agent/` (`current-task.md`, `decisions.md`, `verification.md`); the plugin never creates, edits, or deletes them. If the user maintains such notes, apply the **durability test** — would this fact help in a *different* task? If yes, write one topic per file with stable project facts and decisions; if no, keep it in the task plan or note only. Delete stale or superseded notes, merge overlapping ones, keep notes short, and never write secrets or one-off instructions. Do **not** mine conversation transcripts or session databases for notes.
 
 ## Boundaries
 
 - Do not modify global Hermes configuration, other projects, or system files for a project task; do not read secrets.
 - User instructions and project conventions may override ordinary workflow steps, ordering, or style preferences when they conflict, but never override explicit safety, privacy, permission, or authorization limits (including not reading secrets, not bypassing failing checks, and not acting outside authorized scope).
 - **Authorization does not carry across turns (v0.3.2)** — an approval for a deploy, merge, force-push, data deletion, external message, or config/service change applies only to the current turn. Re-check current authorization before repeating such an action; a prior "yes" never implies standing permission.
+- **Trust dial (v0.3.3, prompt-level only)** — treat reversible low-risk work as ordinary project work; treat high-risk or irreversible actions (deploy, migration, destructive deletion, external publish, security-sensitive change) as **manual**: proceed only with explicit current-turn authorization. This is a discipline description, not an enforced mode switch or access gate.
 - State plainly when something is unverified.

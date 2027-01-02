@@ -19,12 +19,9 @@ _SECTION_MAX_CHARS = 1200
 
 _WORKFLOW_REMINDER = (
     "## hermes-code-agent\n\n"
-    "Workflow reminder:\n"
-    "- Understand first: read conventions, modules, callers, tests; plan before editing.\n"
-    "- Scope changes: trace cross-file impact; keep edits minimal and consistent.\n"
-    "- Verify for real: reproduce failures, fix root causes, run relevant tests/lint/build as risk warrants; report what ran.\n"
-    "- Delegate deliberately: default single agent; consider specialists only at checkpoints (major decision, twice stuck, before done) when cost is justified.\n"
-    "- Review before finishing: inspect the diff for edge cases, missed impact, regressions; report evidence and gaps.\n"
+    "Project coding mode active. Load `hermes-code-agent:workflow` via `skill_view` for the six-part workflow, "
+    "L0–L3 scaling and specialist contracts. Default single agent; delegate only at justified checkpoints. "
+    "Authorization is per-turn; prompt constraints are not tool permissions.\n"
 )
 
 

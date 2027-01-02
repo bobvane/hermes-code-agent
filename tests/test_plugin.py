@@ -122,7 +122,7 @@ class RendererTests(unittest.TestCase):
         out = self.render(str(self.root), _Settings({"project_roots": [str(self.root)], "workflow_enabled": True}))
         self.assertTrue(out)
         self.assertIn("hermes-code-agent", out)
-        self.assertIn("Workflow reminder:", out)
+        self.assertIn("Project coding mode active", out)
 
     def test_cwd_in_subdirectory(self):
         out = self.render(str(self.sub), _Settings({"project_roots": [str(self.root)]}))

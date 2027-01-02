@@ -48,3 +48,15 @@ Verdict: VERIFIED | NOT VERIFIED | INCONCLUSIVE
 ```
 
 `INCONCLUSIVE` (no valid baseline, noisy signal, failed measurement, environment mismatch) is **not** a pass. Never soften a negative result; a clear `NOT VERIFIED` is useful evidence. Do not use this protocol for vague claims like "the code is cleaner" — ask for a measurable claim first.
+
+## Review verdict and Lead Judgment (v0.3.3)
+
+For independent review passes, require every reviewer to state the author's **intent** first, then return one verdict:
+
+- `PASS` — no high-severity findings.
+- `CONTESTED` — high-severity findings, but reviewers disagree on them.
+- `REJECT` — high-severity findings with reviewer consensus (or a scope violation in the ordered quality gate).
+
+Findings are numbered by severity (high → medium → low), each with `file:line`, reviewer lens (`Skeptic` / `Architect` / `Minimalist`), and a concrete recommendation. Ask for 1–3 `What Went Well` items so the verdict is calibrated, not purely negative.
+
+**Lead Judgment** (main agent, after synthesis): accept or reject each finding with a one-line rationale, explicitly calling out false positives, overreach, and findings that mistake style for substance. Reviewers are adversarial by design; not every finding warrants action. Do not make changes while producing the review verdict unless the user asked for fixes.

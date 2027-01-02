@@ -35,7 +35,7 @@ def _load_module():
 class V030SkillTests(unittest.TestCase):
     def test_manifest_version_and_unchanged_config_schema(self):
         text = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn("version: 0.3.2", text)
+        self.assertIn("version: 0.3.3", text)
         self.assertIn("project_roots:", text)
         self.assertIn("workflow_enabled:", text)
 
@@ -72,9 +72,9 @@ class V030SkillTests(unittest.TestCase):
     def test_reminder_stays_within_section_budget_and_mentions_checkpoints(self):
         mod = _load_module()
         reminder = mod._WORKFLOW_REMINDER
-        self.assertLessEqual(len(reminder), mod._SECTION_MAX_CHARS)
-        self.assertIn("Delegate deliberately", reminder)
-        self.assertIn("major decision", reminder)
+        self.assertLessEqual(len(reminder), 400)
+        self.assertIn("Project coding mode active", reminder)
+        self.assertIn("hermes-code-agent:workflow", reminder)
         self.assertEqual(mod._SECTION_ID, "hermes-code-agent.workflow")
         self.assertEqual(mod._SKILL_PATH, "skill/SKILL.md")
 

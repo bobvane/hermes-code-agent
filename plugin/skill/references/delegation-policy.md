@@ -40,6 +40,18 @@ If the answer is not concrete, do the work in the main agent.
 
 **Opt-in compatibility pass**: on explicit user request or before a release, `references/roles/compatibility-auditor.md` defines four independent checks (deterministic scan / startup / validation loop / docs reliability), one subagent per task. Do not collapse them into one prompt and do not run this pass by default.
 
+### Reviewer sizing and lenses (v0.3.3)
+
+Scale independent review to diff size rather than spawning two reviewers by default:
+
+| Diff size | Reviewers | Lenses |
+|---|---|---|
+| Small (<50 lines, 1–2 files) | 0 or 1 | self-review, or Skeptic if risk warrants |
+| Medium (50–200 lines, 3–5 files) | 1–2 | Skeptic + Architect |
+| Large (200+ lines or 5+ files, L3) | 2 (default cap in this plugin) | Skeptic + Architect (correctness/security + maintainability); Minimalist lens folded into quality review |
+
+Every reviewer states the author's intent first and returns `PASS | CONTESTED | REJECT` with severity-ordered findings; the main agent adds Lead Judgment. Do not exceed two reviewers without explicit user authorization.
+
 ## 5. Launch rules
 
 - Start every brief with the absolute role-contract pointer built from `[Skill directory: <abs path>]`:
