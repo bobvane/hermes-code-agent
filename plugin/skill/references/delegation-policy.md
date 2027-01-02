@@ -54,6 +54,14 @@ Scale independent review to diff size rather than spawning two reviewers by defa
 
 Every reviewer states the author's intent first and returns `PASS | CONTESTED | REJECT` with severity-ordered findings; the main agent adds Lead Judgment. Do not exceed two reviewers without explicit user authorization.
 
+### Review convergence and finding triage (v0.3.7)
+
+- **3-round cap**: stop review/fix cycles after three rounds on the same change; step back and reconsider the approach or ask the owner instead of looping.
+- **Diff-only re-review**: from round 2 onward, review only the diff relative to the previous round; never repeat an already-posted finding.
+- **Fix the class**: when reporting a bug class, require all instances to be fixed together rather than one line at a time.
+- **Noise control**: classify findings `Important | Nit | Pre-existing` with `file:line` evidence; drop style/diagnostics/cleanup-only nits (they cause extra fix/review rounds) and do not attribute `Pre-existing` issues to this change. Lead the summary with the count, or say `Nothing to fix`.
+- **Risk tier and approval**: risk level follows the change and touched paths, not the executor; an agent's approval never replaces the owner's, and an approval covers one specific commit/SHA — re-verify authorization if new commits land.
+
 ## 5. Launch rules
 
 - Start every brief with the absolute role-contract pointer built from `[Skill directory: <abs path>]`:

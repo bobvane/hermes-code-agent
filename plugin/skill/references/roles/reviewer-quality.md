@@ -14,7 +14,7 @@ State the author's **intent** in one line before reviewing. This pass uses the *
 4. **Test evidence** — new behaviour needs new tests; assert observable outcomes, not implementation details; cover edge cases named in the scope.
 5. **Runtime verification** — if runtime checks were specified, verify they were performed. **"It compiles" is not verification.** A `checks` receipt with `passed && current` proves a command ran after the last edit, not that it proved the claim (see `../handoff-format.md`).
 
-Non-blocking issues (style nits, minor documentation gaps) are listed separately and do not reject the change.
+Non-blocking issues (style nits, minor documentation gaps) are listed separately and do not reject the change. Label findings `Important | Nit | Pre-existing` with `file:line` evidence (see `../handoff-format.md`); lead the summary with the count, or say `Nothing to fix`.
 
 ## Architecture critique lenses (v0.3.4, folded into Architect/Minimalist)
 

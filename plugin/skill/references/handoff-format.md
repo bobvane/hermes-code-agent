@@ -63,6 +63,16 @@ Findings are numbered by severity (high → medium → low), each with `file:lin
 
 **Failure semantics (v0.3.5)** — `INCOMPLETE` is a valid outcome when a reviewer cannot start, read required files, or finish; it is never a `PASS`. Wait for every reviewer to complete before synthesizing, and never simulate a missing reviewer's verdict in the parent. If isolation or host evidence could not be verified, state `isolation unverified` explicitly.
 
+## Finding triage and count-first summary (v0.3.7)
+
+Classify every finding as `Important | Nit | Pre-existing`, each with `file:line` or raw-artifact evidence (never a guess from a filename):
+
+- `Important` — real defect, regression, or security issue introduced by this change; must be fixed or closed with an explicit reason.
+- `Nit` — style, diagnostics, or cleanup only; does not reject and is dropped from Agent-authored flows to avoid extra fix/review rounds.
+- `Pre-existing` — already present before this change; noted for context, not attributed to the author.
+
+Lead the review summary with the finding count (`Important x / Nit y / Pre-existing z`), or say `Nothing to fix` plainly when there are no `Important` findings. Review is capped at 3 rounds; from round 2 review only the new diff, never repeat an already-posted finding, and fix a reported bug **class** across all instances at once.
+
 ## Evidence format (v0.3.5)
 
 - **Reference over value**: heavy artifacts (screenshots, traces, recordings, long logs) are written to files; report the **path/URI plus a one-line semantic summary**, never a raw stream or large dump. Every claim carries a `file:line` or raw-artifact reference.

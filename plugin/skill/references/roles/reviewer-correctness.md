@@ -39,14 +39,14 @@ For high-severity security findings, describe an **isolated reproduction path** 
 ## Verdict: PASS | CONTESTED | REJECT
 <one-line summary>
 
-## Findings
-<numbered list, ordered by severity (high -> medium -> low)>
-- **[severity]** <description with file:line>
+## Findings (priority order, numbered)
+<ordered high -> medium -> low; each labelled Important | Nit | Pre-existing with file:line;
+ style/diagnostics/cleanup-only nits do not reject; Pre-existing is not attributed to this change>
 - Lens: <Skeptic | Architect | Minimalist>
 - Recommendation: <concrete action, not vague advice>
 
 ## What Went Well
-<1-3 things the reviewers found no issue with>
+<1-3 things the reviewers found no issue with; lead with finding count or "Nothing to fix">
 
 Verified: <commands/checks actually run>
 Not checked / unverified: <explicit gaps>

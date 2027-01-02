@@ -2,14 +2,14 @@
 
 给 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 的**轻量软件工程工作流插件**：一个捆绑 Skill + 一段按项目目录启用的系统提示提醒。只用 Hermes 官方插件/Skill 机制，不改 Hermes 核心、不启动后台服务、不执行命令、不访问网络或数据库。
 
-- 插件版本：`0.3.6`
+- 插件版本：`0.3.7`
 - 要求 Hermes：`>= 1.1.1`（在 Hermes v1.1.1 / v1.1.2 / v1.1.3 上验证）
 - 许可证：[MIT](LICENSE)
 
 ## 功能
 
 1. **捆绑 Skill**（`hermes-code-agent:workflow`）：六部分决策规则——理解项目（而不只是任务）→ 计划与范围 → 影响面与小步修改 → 真实验证与回归 → 根因 Debug（先复现/定位，再最小修复）→ 独立视角 Review 与如实汇报；按风险分级（L0–L3）控制流程开销，并路由到 Hermes 原生技能（不可用时回退内置步骤）。
-2. **检查点式委派与专家契约（v0.3.0 起）**：默认单 Agent；仅在「重大决策前、同一问题两次修复失败后、宣布完成前、用户明确要求」四个检查点，且预期收益超过额外 token 成本时，才考虑委派。Skill 附带 `references/` 契约文件：委派策略、Explorer / Developer / 两类独立 Reviewer（正确性安全 + 可维护性）、结构化 handoff 与发布质量闸门。L3 高风险改动可并行运行两位独立 Reviewer，先独立审计再汇总去重。v0.3.3 进一步引入按 diff 规模选评审人数、Skeptic/Architect/Minimalist 镜头、`PASS | CONTESTED | REJECT` 裁定与 Lead Judgment，以及有序五步质量闸门（高危早拒、范围检查）。v0.3.4 增加 `references/verification-proof-bar.md`（真实用户路径 + 触发/稳定终态同录 + 副作用证据 + 健康检查/隔离运行 + 成功/取消/错误/空态/持久化路径覆盖）、「重复教训结构化优先」路由、Explorer 复杂问题 2–4 角度与架构六镜头、以及按需 L3「主管只规划不写代码」契约。v0.3.5 增加 L2/L3 Spec 前置与「约束一次定死」、独立评审硬隔离（无父历史/无先前发现/新任务不 resume/INCOMPLETE 语义）、安全发现隔离复现与人工核验、以及「大产物用引用 + 语义摘要 + 自愈错误 + 出处溯源」。v0.3.6 增加目标复述与一次一问、间接证据黑名单与「先怀疑观测方法」、两次修复失败先检验共用前提、决策原则归因与 Agent 文本审计、以及可选的 Skill 盲测评估。v0.3.2 另提供**按需启用**的仓库兼容性审计角色（确定性扫描 / 启动 / 验证循环 / 文档可靠性四分片），仅用户明确要求或发布前体检时触发。v0.3.2 起还有可证伪验证协议（`VERIFIED / NOT VERIFIED / INCONCLUSIVE`，基线/处理对照）与「授权不跨轮继承」硬边界；v0.3.3 增加「高风险动作默认手动档」的信任档位描述与可选项目笔记耐久性规则。
+2. **检查点式委派与专家契约（v0.3.0 起）**：默认单 Agent；仅在「重大决策前、同一问题两次修复失败后、宣布完成前、用户明确要求」四个检查点，且预期收益超过额外 token 成本时，才考虑委派。Skill 附带 `references/` 契约文件：委派策略、Explorer / Developer / 两类独立 Reviewer（正确性安全 + 可维护性）、结构化 handoff 与发布质量闸门。L3 高风险改动可并行运行两位独立 Reviewer，先独立审计再汇总去重。v0.3.3 进一步引入按 diff 规模选评审人数、Skeptic/Architect/Minimalist 镜头、`PASS | CONTESTED | REJECT` 裁定与 Lead Judgment，以及有序五步质量闸门（高危早拒、范围检查）。v0.3.4 增加 `references/verification-proof-bar.md`（真实用户路径 + 触发/稳定终态同录 + 副作用证据 + 健康检查/隔离运行 + 成功/取消/错误/空态/持久化路径覆盖）、「重复教训结构化优先」路由、Explorer 复杂问题 2–4 角度与架构六镜头、以及按需 L3「主管只规划不写代码」契约。v0.3.5 增加 L2/L3 Spec 前置与「约束一次定死」、独立评审硬隔离（无父历史/无先前发现/新任务不 resume/INCOMPLETE 语义）、安全发现隔离复现与人工核验、以及「大产物用引用 + 语义摘要 + 自愈错误 + 出处溯源」。v0.3.6 增加目标复述与一次一问、间接证据黑名单与「先怀疑观测方法」、两次修复失败先检验共用前提、决策原则归因与 Agent 文本审计、以及可选的 Skill 盲测评估。v0.3.7 增加评审收敛（3 轮上限/只审新 diff/不重复/按类修全）、Finding 三分类与噪声治理（`Important | Nit | Pre-existing` + 计数式摘要）、风险由变更决定与审批绑定具体提交、交付三问（Testing / Risk / How to undo）与事故回归检查集。v0.3.2 另提供**按需启用**的仓库兼容性审计角色（确定性扫描 / 启动 / 验证循环 / 文档可靠性四分片），仅用户明确要求或发布前体检时触发。v0.3.2 起还有可证伪验证协议（`VERIFIED / NOT VERIFIED / INCONCLUSIVE`，基线/处理对照）与「授权不跨轮继承」硬边界；v0.3.3 增加「高风险动作默认手动档」的信任档位描述与可选项目笔记耐久性规则。
 3. **按项目启用的提醒（v0.3.3 收敛为激活指针）**：当会话工作目录位于 `project_roots` 中某个项目根目录（含其子目录）内时，在系统提示中加入一段 302 字符原文（渲染后 301 字符）激活声明（指向 `skill_view("hermes-code-agent:workflow")` + 默认单 Agent / 授权按轮边界）；其他目录不注入。详细六部分工作流、L0–L3 分级与角色契约只放在 Skill 与 `references/` 中按需加载。
 4. **不做**：插件代码不自动执行测试/构建命令（是否执行由工作流按变更风险、项目要求与环境条件决定）；插件不创建线程/子进程/临时目录，不写项目文件，不读写数据库，不写 Hermes 全局配置，不访问网络。
 5. **不是安全沙箱**：本插件只注入提示文字与 Skill，不提供操作系统级隔离、权限限制或命令执行控制；`project_roots` 的过宽目录保护只是误配置护栏，不是安全边界。「只读」角色契约是**提示词约束，不是工具级只读权限**：Hermes 默认后端没有 per-task `model`/`toolsets`，`file` 工具集同时包含读写，也没有 OS 级沙箱。v1.1.2 新增的 `delegation.worktree_isolation`（默认关闭、仅 git + 本地后端）可为每个子 Agent 提供独立 git worktree（工作区隔离，仍非工具级只读）。成本方面 v1.1.2 已移除 `delegation.max_cost_usd_per_call`，可用旋钮为 `delegation.max_iterations` / `oneshot_max_children` / `max_concurrent_children` / `child_timeout_seconds` / `max_summary_chars`，无美元硬上限与跨调用预算。
@@ -91,6 +91,7 @@ hermes plugins remove hermes-code-agent
 
 - **v0.1.0**：已在隔离的 `HERMES_HOME` 中用 Hermes v1.1.1 实测本地子目录安装、启用、SDK 插件入口识别、Skill 注册与 `skill_view`、系统提示渲染与路径匹配、配置开关与异常配置处理、`disable`、`remove` 及清理；并从 GitHub 验证了子目录安装、启用、技能/提示加载与 `plugins update` 的「已是最新」检查路径。
 - **v0.2.0**：本地单元测试与静态校验通过；已在隔离 `HERMES_HOME` 中完成本地子目录安装、启用、SDK 插件入口识别、Skill 注册/读取、提示渲染与路径边界、`plugins update`（已是最新路径）、`disable`、`remove` 及清理验证（阶段四）；已在生产环境以 pinned revision 部署并完成验收。
+- **v0.3.7**：吸收 Anthropic Claude Code 团队代码评审实践（评审收敛、Finding 三分类与噪声治理、风险由变更决定与审批绑定具体提交、交付三问、事故回归检查集）；不采纳零人工合并/合并队列/feature flag/夜间自动修 PR。运行文件 13 个、301 字符提醒与激活逻辑不变。
 - **v0.3.6**：吸收土豆姐 41 条提示词的工程纪律（目标复述与一次一问、间接证据黑名单与观测方法优先、两次修复失败怀疑共用前提、决策原则归因与 Agent 文本审计、可选 Skill 盲测）；不采纳 `/loop` 通宵自动合并、历史对话挖掘与外部连接器自动化。运行文件 13 个、301 字符提醒与激活逻辑不变。
 - **v0.3.5**：吸收 X 帖「谷歌 18 个开源项目」的工程纪律（L2/L3 Spec 前置与约束一次定死、独立评审硬隔离、安全发现人工核验、大产物用引用与自愈错误）；不安装 18 个仓库中的运行时/产品绑定项目。运行文件 13 个、301 字符提醒与激活逻辑不变。
 - **v0.3.4**：吸收 X 帖「通宵软件工厂」对应 7 个项目的工程纪律（验证 Proof bar、教训结构化优先、Explorer 角度与架构六镜头、按需 L3 主管契约）；不引入 Playwright/Bombadil 依赖、不启用无人自动合并。运行文件 13 个，激活逻辑与 301 字符提醒不变。
@@ -112,6 +113,7 @@ hermes plugins remove hermes-code-agent
 - `docs/DESIGN-V0.3.4.md` — 验证 Proof bar 与持续学习契约设计说明
 - `docs/DESIGN-V0.3.5.md` — Spec 前置与评审硬隔离设计说明
 - `docs/DESIGN-V0.3.6.md` — 目标对齐、观测纪律与前提审计设计说明
+- `docs/DESIGN-V0.3.7.md` — 评审收敛与审批粒度设计说明
 - `tests/` — 开发与兼容性单元测试（不随插件包分发）
 - `LICENSE` — MIT
 
