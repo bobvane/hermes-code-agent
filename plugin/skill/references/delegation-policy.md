@@ -61,6 +61,7 @@ Every reviewer states the author's intent first and returns `PASS | CONTESTED | 
 - Then give: goal, exact scope (files, SHAs, diff), verification commands/bar, and the `references/handoff-format.md` output format. Every brief stands alone — child agents do not see parent history.
 - Prefer a fresh subagent for each fix round, retry, or next queue item; resume only when its local state (checkout, uncommitted changes, running process) is costly to move.
 - For parallel reviewers, give both the same scoped diff/file context and ask for independent findings before synthesis. Do not let siblings coordinate with each other.
+- **Independent reviewer isolation (v0.3.5)** — pass only the draft/scope/SHAs plus explicitly declared reviewer context: **never** parent conversation history, deliberation, or earlier findings. Start a **new task for every independent reviewer; never resume a reviewer**. Wait for every reviewer to finish before advancing to synthesis, and write the stage report before dispatching the next stage. If a reviewer cannot start, read required files, or finish, stop the stage and report an `INCOMPLETE` review — do not simulate a reviewer in the parent, and mark isolation unverified when host evidence is missing.
 - Do not spawn nested subagents unless explicitly required.
 
 ## 6. Hermes v1.1.2 capability matrix (verified against source)

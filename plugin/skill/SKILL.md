@@ -24,11 +24,12 @@ Decision rules for coding tasks in a project. Keep overhead proportional to the 
 
 - State the intended change, its boundaries, and how you will verify it before editing.
 - For non-trivial tasks use `/plan` or `todo_list`; keep the scope to the request and avoid unrelated refactors.
+- **L2/L3 spec-first and constraints once (v0.3.5)** — before editing, write a one-line spec (goal, non-goals, falsifiable definition of done) and confirm the governing constraints (safety, permissions, compatibility, project conventions) once, then enforce them throughout execution instead of re-deriving them at every step. Keep the main agent as the orchestrator; do not introduce a "router persona" that exists only to decide which other persona to call. **L0/L1 intentionally skip this heavier flow** — do not force spec/constraint overhead onto small read-only or single-file work.
 
 ## 3. Impact & Small Changes
 
 - Before and while editing, search references (`search_files`/`git grep`) for callers, configs, resources, tests, CI, and docs.
-- Keep a minimal diff that matches project style; do not edit outside the project, read secrets, or bypass failing checks.
+- Keep a minimal diff that matches project style; do not edit outside the project, read secrets, or bypass failing checks. Land one small slice at a time rather than large speculative rewrites.
 
 ## 4. Verification & Regression
 
@@ -111,4 +112,5 @@ For long tasks you may keep short notes under `.hermes/code-agent/` (`current-ta
 - User instructions and project conventions may override ordinary workflow steps, ordering, or style preferences when they conflict, but never override explicit safety, privacy, permission, or authorization limits (including not reading secrets, not bypassing failing checks, and not acting outside authorized scope).
 - **Authorization does not carry across turns (v0.3.2)** — an approval for a deploy, merge, force-push, data deletion, external message, or config/service change applies only to the current turn. Re-check current authorization before repeating such an action; a prior "yes" never implies standing permission.
 - **Trust dial (v0.3.3, prompt-level only)** — treat reversible low-risk work as ordinary project work; treat high-risk or irreversible actions (deploy, migration, destructive deletion, external publish, security-sensitive change) as **manual**: proceed only with explicit current-turn authorization. This is a discipline description, not an enforced mode switch or access gate.
+- **Security findings are not auto-merge gates (v0.3.5)** — never generate or run attack payloads against production systems, sensitive data, or internal networks, and never auto-patch or gate a merge on unverified AI security findings; require human verification.
 - State plainly when something is unverified.

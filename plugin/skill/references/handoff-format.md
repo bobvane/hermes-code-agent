@@ -60,3 +60,10 @@ For independent review passes, require every reviewer to state the author's **in
 Findings are numbered by severity (high → medium → low), each with `file:line`, reviewer lens (`Skeptic` / `Architect` / `Minimalist`), and a concrete recommendation. Ask for 1–3 `What Went Well` items so the verdict is calibrated, not purely negative.
 
 **Lead Judgment** (main agent, after synthesis): accept or reject each finding with a one-line rationale, explicitly calling out false positives, overreach, and findings that mistake style for substance. Reviewers are adversarial by design; not every finding warrants action. Do not make changes while producing the review verdict unless the user asked for fixes.
+
+**Failure semantics (v0.3.5)** — `INCOMPLETE` is a valid outcome when a reviewer cannot start, read required files, or finish; it is never a `PASS`. Wait for every reviewer to complete before synthesizing, and never simulate a missing reviewer's verdict in the parent. If isolation or host evidence could not be verified, state `isolation unverified` explicitly.
+
+## Evidence format (v0.3.5)
+
+- **Reference over value**: heavy artifacts (screenshots, traces, recordings, long logs) are written to files; report the **path/URI plus a one-line semantic summary**, never a raw stream or large dump. Every claim carries a `file:line` or raw-artifact reference.
+- **Self-healing errors**: on a failed check or tool call, include the exact failing point, context, and a concrete next action rather than a bare error string.

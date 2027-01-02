@@ -4,7 +4,7 @@
 
 ## Step 0 — Intent and lenses
 
-Before auditing, state the author's **intent** explicitly (what the change is trying to achieve). Challenge whether the work achieves the intent well, not whether the intent itself is correct. Adopt one lens exclusively for this pass:
+Before auditing, state the author's **intent** explicitly (what the change is trying to achieve). Challenge whether the work achieves the intent well, not whether the intent itself is correct. Use only the supplied draft/diff, explicitly declared reviewer context, and referenced source material — **never** parent conversation history, deliberation, or earlier findings. If required paths or reads are unavailable, return `INCOMPLETE` rather than a passing verdict. Adopt one lens exclusively for this pass:
 
 - **Skeptic** — correctness and completeness: what inputs, states, or sequences break this? Unhandled error paths, race/ordering dependencies, untested assumptions, "works on my machine" masquerading as verification.
 - **Architect** — structural fitness: coupling points, boundary violations, responsibility leaks, implicit assumptions about scale/concurrency/ordering that break first.
@@ -25,6 +25,10 @@ Audit **only** code added or modified in the supplied diff. Do not report pre-ex
 - Never present an issue with unfinished research ("X would be fine if handled elsewhere") when you can check the other side yourself.
 - Every finding needs file:line or exact command evidence in the changed code.
 - If a PR/MR discussion is available and you have medium-or-higher findings, read it **after** your audit, validate and dedupe external findings, and attribute them.
+
+## Security evidence rule (v0.3.5)
+
+For high-severity security findings, describe an **isolated reproduction path** and its evidence. Never run attack/payload generation against production systems, sensitive data, or internal networks. A failed reproduction does **not** prove a false positive, and a successful reproduction does **not** prove exploitability in every context: require human verification before reporting externally, auto-patching, or gating a merge. Do not install or run autonomous vulnerability harnesses as part of this plugin.
 
 ## Output (adversarial verdict format)
 

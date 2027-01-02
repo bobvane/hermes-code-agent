@@ -16,7 +16,9 @@ Use this for UI, device, CLI, or behaviour changes where "it compiles" or "look,
 - **Health check first**: confirm the build/instance is fresh and healthy before capturing (`doctor` or equivalent); a recording against a stale bundle is not evidence.
 - **Isolate the run**: use an isolated checkout, emulator, or separate session so verification does not pollute the user's live session or auth. Never interrupt a user who is actively watching or using the device.
 - **Path coverage**: exercise every reachable entry point the change can affect, plus `success`, `cancel`, `error`, `empty`, and `persistence` paths. For L3 high-risk UI changes, add a bounded destructive-scenario pass and keep failing traces; do not run unbounded fuzzing.
-- **Version-matched guidance**: when an external CLI has its own skill/help output, read the installed version's guidance first (`<tool> --help` or its bundled skill); do not assume newer flags exist in older versions.
+- **Version-matched guidance**: when an external CLI has its own skill/help output, read the installed version's guidance first (`<tool> --help` or its bundled skill); do not assume newer flags exist in older versions. For APIs/SDKs, fetch the live specification before writing calls rather than guessing parameters.
+- **Reference over value (v0.3.5)**: heavy artifacts (screenshots, traces, recordings, long logs) belong in files — return a **path or URI plus a one-line semantic summary** (`LCP was 3.2s`, `bubble text clipped at bottom`), never a raw data stream or 50k-line JSON dump. Ground every reported claim in a `file:line` or raw artifact reference.
+- **Self-healing errors**: when a check or tool fails, report the exact failing point, its context, and a concrete next action (flag, permission, missing dependency, failing command) instead of a bare error string.
 
 ## Hermes-native surfaces (preferred, no new dependencies)
 
