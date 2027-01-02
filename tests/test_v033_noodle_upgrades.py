@@ -41,7 +41,7 @@ class V033NoodleUpgradeTests(unittest.TestCase):
         self.assertIn("durability test", skill)
         self.assertIn("Do **not** mine conversation transcripts", skill)
         self.assertIn("Trust dial (v0.3.3, prompt-level only)", skill)
-        self.assertIn("302 字符原文（渲染后 301 字符）", (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("301 字符（渲染后）激活指针", (ROOT / "README.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
